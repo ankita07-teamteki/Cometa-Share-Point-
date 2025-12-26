@@ -37,11 +37,16 @@ do
         esac
 done
 
+set -x
 
 # Make sure log folder exists
 mkdir -p /opt/code/logs || true
 # Install requirements
-apt-get update && apt-get install -y rsyslog jq nano vim clamav-daemon libgl1-mesa-glx
+apt-get update 
+
+
+apt-get install -y rsyslog jq nano vim clamav-daemon libgl1 
+# libgl1-mesa-glx
 service rsyslog start
 # Install poetry package manager
 curl -sSL https://install.python-poetry.org | python3 -

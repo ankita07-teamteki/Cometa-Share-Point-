@@ -871,6 +871,11 @@ export class ApiService {
     );
   }
 
+  sharepointFile(department_id:number){
+    return this._http.get(`${this.api}sharepoint_list/${department_id}/`)
+  }
+
+
   downloadFile(file_id: number) {
     return this._http.get(`${this.api}uploads/${file_id}/`, {
       params: new InterceptorParams({
@@ -1005,6 +1010,7 @@ export class ApiService {
   runHouseKeeping() {
     return this._http.delete(`${this.api}housekeeping/`);
   }
+  
 
   /**
    * Get the existing schedule for a data-driven file.

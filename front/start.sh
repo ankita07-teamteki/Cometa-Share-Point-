@@ -20,7 +20,7 @@ if [ $? -ne 0 ]; then
   echo "ERROR: Failed to execute apache configurations check"
   exit 1
 fi
-
+set -x
 
 # #########################################
 # Functions to do things depending on what

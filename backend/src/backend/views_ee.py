@@ -28,10 +28,14 @@ from io import BytesIO
 from backend.common import *
 import base64
 import json, math
-
+from .serializers import IntegrationSerializer
+from backend.utility.file_reader_utils import FileReader
 from backend.templatetags.humanize import *
 from backend.utility.config_handler import *
 from backend.utility.response_manager import ResponseManager
+from .models import Department
+from rest_framework.decorators import api_view
+from rest_framework.response import Response
 import traceback
 
 ENCRYPTION_START = ConfigurationManager.get_configuration('COMETA_ENCRYPTION_START', '')
@@ -343,3 +347,62 @@ def check_and_update_file_type():
     # if column name contains the feature_id, feature_name then mark file_type fields as a 'datadriven' otherwise normal file
     # check for all sheets in the all excel files
     # any othertype of file which is not excel, file_type should be marked as 'normal'
+    
+@api_view(['GET'])   
+def sharepoint_list(request,department_id):
+    try:
+        logger.info(f"Fetching SharePoint settings for Department ID: {department_id}")
+        
+        # Fetch department by ID
+        department = Department.objects.get(department_id=department_id)
+        logger.debug(f"Department fetched successfully: {department}")
+        
+        # Extract SharePoint settings from JSON field
+        sharepoint_settings = department.settings.get("sharepoint_settings", {})
+        logger.debug(f"SharePoint settings: {sharepoint_settings}")
+        
+        TENANT_ID = sharepoint_settings.get("tenant_id")
+        CLIENT_ID = sharepoint_settings.get("client_id")
+        CLIENT_SECRET = sharepoint_settings.get("client_secret")
+        SITE_NAME = sharepoint_settings.get("site_name")
+        SHARE_POINT_HOSTNAME = sharepoint_settings.get("share_point_hostname")
+        
+        # Validate settings
+        logger.debug("Validating SharePoint configuration fields...")
+        missing_fields = [k for k, v in {
+            "tenant_id": TENANT_ID,
+            "client_id": CLIENT_ID,
+            "client_secret": CLIENT_SECRET,
+            "site_name": SITE_NAME,
+            "share_point_hostname": SHARE_POINT_HOSTNAME
+        }.items() if not v]
+        
+        if missing_fields:
+            msg = f"Missing SharePoint configuration fields: {', '.join(missing_fields)}"
+            logger.warning(msg)
+            return Response({"error": msg}, status=400)
+        
+    
+        # Use the settings
+        logger.info("Initializing FileReader with SharePoint credentials...")
+        reader = FileReader(TENANT_ID, CLIENT_ID, CLIENT_SECRET, SITE_NAME, SHARE_POINT_HOSTNAME)
+        
+        logger.debug("Calling list_all_files_from_sharepoint()...")
+        result = reader.list_all_files_from_sharepoint()
+        
+        
+        logger.info(f"SharePoint files fetched successfully. Total: {len(result)} items")
+        logger.debug(f"First few results: {result[:3] if isinstance(result, list) else str(result)[:200]}")
+        
+        return Response(result,status=200)
+        
+    except Department.DoesNotExist:
+        msg = f"Department with ID {department_id} not found."
+        print(msg)
+        logger.error(msg)
+        return Response({"error": msg}, status=404)
+    except Exception as e:
+        msg = f"Error fetching SharePoint list: {str(e)}"
+        print(msg)
+        logger.exception(msg)
+        return Response({"error": msg}, status=500)

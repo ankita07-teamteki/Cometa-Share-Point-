@@ -2647,7 +2647,7 @@ class StepResultViewSet(viewsets.ModelViewSet):
         if not isinstance(data['files'], list):
             data['files'] = json.loads(data['files'])
         
-        # logger.debug(f"Saving Step {data['step_name']}")
+        logger.debug(f"Saving Step {data['step_name']}")
         # logger.debug("Checking for last step")
         last_step = Step_result.objects.filter(feature_result_id = data['feature_result_id']).order_by('-step_result_id')
         # logger.debug("Last step result checked")

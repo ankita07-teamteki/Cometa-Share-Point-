@@ -71,6 +71,7 @@ def run_browser(env, **kwargs):
         requests.post(f'{get_cometa_backend_url()}/updateTask/', headers={'Host': 'cometa.local'},
                                 data=json.dumps(task))
         raise Exception(response.json())
+    logger.debug(f"response.json:  {response.json}")
     response_json = response.json() 
     logger.debug(f"Feature file generated successfully")
     logger.debug(f"Response: {json.dumps(response.json(), indent=4)}")
@@ -131,7 +132,7 @@ def run_browser(env, **kwargs):
                     "browser_info": json.dumps(browser_info),
                     "feature_result_id": feature_result_id,
                     "run_id": run_id,
-                    "feature_result_info": json.dumps(request_info.json()['result']),
+                    "feature_result_info": json.dumps(request_info.json()),
                     "datetime": datetime.datetime.utcnow().strftime('%Y-%m-%dT%H:%M:%SZ')
                 })
                 

@@ -2,26 +2,31 @@ import base64
 import time
 import logging
 import json
-import sys
-import sys, requests, re, json, rstr
-import sys, requests, re, json, traceback, html
+import sys, requests, re, json, rstr,traceback, html
 import unicodedata
-
+import unicodedata
+import urllib.parse
+import requests
+import msal
+import urllib.parse
 import pandas as pd
 import os
 import jq
-from faker import Faker
 
+from io import BytesIO
+from faker import Faker
+from dotenv import load_dotenv
+from datetime import datetime
 from behave import step, use_step_matcher
 
 sys.path.append("/opt/code/behave_django")
 sys.path.append("/opt/code/cometa_itself/steps")
 
 from utility.functions import *
-
 from tools.exceptions import *
 from tools.common import send_step_details, uploadFileTarget
 from tools.common_functions import *
+from tools.file_reader_utils import * 
 
 
 # setup logging
@@ -272,37 +277,70 @@ def step_impl(context, value, variable_name):
 @step(u'Read data from Excel file "{file_path}" sheet "{sheet_name}" row "{row_number}" and store in "{variable_name}"')
 @done(u'Read data from Excel file "{file_path}" sheet "{sheet_name}" row "{row_number}" and store in "{variable_name}"')
 def read_excel_step(context, file_path, sheet_name, row_number, variable_name):
-
     context.STEP_TYPE = context.PREVIOUS_STEP_TYPE
 
-    # Convert row number to an integer
-    row_number = int(row_number)
-
     try:
-            
-        excelFilePath = uploadFileTarget(context, file_path)
-        logger.debug("Excel file opening: %s", excelFilePath)
-        # Read the Excel sheet
-        df = pd.read_excel(excelFilePath, sheet_name=sheet_name, engine='openpyxl')
+        # Convert row number to integer (Excel is 1-based)
+        row_index = int(row_number) - 1
 
-        # Ensure the row exists
-        if row_number >= len(df):
+        
+        # --- CASE 1: Read from SharePoint ---
+        if file_path.strip().lower().startswith("sharepoint/"):
+            if context.file_reader is None:
+                raise CustomError("SharePoint credentials are not configured. Please contact the administrator to use this feature.")
+
+            # Get file bytes from SharePoint
+            file_bytes = context.file_reader.get_file_bytes_from_sharepoint(file_path)
+            logger.debug(f"Fetched file bytes from SharePoint: type={type(file_bytes)}, length={len(file_bytes) if file_bytes else 0}")
+
+            if not file_bytes:
+                raise CustomError(f"Failed to fetch file bytes from SharePoint for path: {file_path}")
+
+            if not sheet_name:
+                raise CustomError("Sheet name cannot be None. Please provide a valid sheet name.")
+
+            # Read Excel from SharePoint bytes
+            df = pd.read_excel(file_bytes, sheet_name=sheet_name, engine='openpyxl')
+
+        # --- Read from local upload folder ---
+        else:
+            excelFilePath = uploadFileTarget(context, file_path)
+            logger.debug(f"Opening Excel file from uploads: {excelFilePath}")
+            df = pd.read_excel(excelFilePath, sheet_name=sheet_name, engine='openpyxl')
+
+
+        # Clean and validate DataFrame
+        df = df.fillna('')
+        if df.empty:
+            raise CustomError("Excel sheet is empty or failed to load.")
+
+        logger.debug(f"Columns before cleaning: {df.columns.tolist()}")
+
+        # Validate row index
+        if row_index < 0 or row_index >= len(df):
             raise CustomError(f"Row number {row_number} is out of range. Max rows: {len(df)}")
 
-        # Fetch the row as a dictionary (column_name -> value)
-        row_data = df.iloc[row_number].to_dict()
-        # logger.debug(row_data)
-        # # Convert to JSON
-        # json_data = json.dumps(row_data, ensure_ascii=False)
-        # logger.debug(json_data)
-        # Store the JSON data in runtime variables
+        # Get row data and store
+        row_data = df.iloc[row_index].to_dict()
         addTestRuntimeVariable(context, variable_name, row_data, save_to_step_report=True)
-        
         logger.debug(f"Stored data from Excel row {row_number} into variable '{variable_name}': {row_data}")
 
     except Exception as err:
-        logger.error("Error reading Excel file", err)
-        raise CustomError(f"Error reading Excel file: {err}")
+        error_message = str(err)
+        if file_path.strip().lower().startswith("sharepoint"):
+            if "SharePoint credentials are not configured" in error_message:
+                logger.error("SharePoint credentials are not configured. Please contact the administrator to use this feature.")
+                raise CustomError("SharePoint credentials are not configured. Please contact the administrator to use this feature.")
+            elif "Failed to fetch file bytes" in error_message:
+                logger.error(f"Unable to access SharePoint file. Please check if the file exists and you have proper permissions.")
+                raise CustomError(f"Unable to access SharePoint file. Please check if the file exists and you have proper permissions.")
+            else:
+                logger.error(f"SharePoint error: {error_message}")
+                raise CustomError(f"SharePoint error: {error_message}")
+        else:
+            logger.error(f"Error in read_excel_step: {error_message}")
+            raise CustomError(error_message)
+
 
 
 # Reads data from an Excel file for a given sheet and row number,
@@ -313,38 +351,65 @@ def read_excel_step(context, file_path, sheet_name, row_number, variable_name):
 def read_excel_step(context, file_path, sheet_name, row_number):
 
     context.STEP_TYPE = context.PREVIOUS_STEP_TYPE
-
+    
     # Convert row number to an integer
-    row_number = int(row_number)
+    row_index = int(row_number)
+    try:    
+        
+        
+        # When user want to read file from sharepoint just pass sharepoint/ infront of file instead of upload
+        if file_path.strip().lower().startswith("sharepoint"):
+            
+            if context.file_reader is None:
+                raise CustomError("SharePoint credentials are not configured. Please contact the administrator to use this feature.")
+            
+            # Read from SharePoint
+            file_bytes = context.file_reader.get_file_bytes_from_sharepoint(file_path)
+            logger.debug(f"Fetched file bytes from SharePoint: type={type(file_bytes)}, length={len(file_bytes) if file_bytes else 0}")
+           
+            
+            if not file_bytes:
+                raise CustomError(f"Failed to fetch file bytes from SharePoint for path: {file_path}")
 
-    try:
-        excelFilePath = uploadFileTarget(context, file_path)
-        logger.debug(f"Opening Excel file: {excelFilePath}")
-
-        # Read the Excel sheet
-        df = pd.read_excel(excelFilePath, sheet_name=sheet_name, engine='openpyxl')
+            if not sheet_name:
+                raise CustomError("Sheet name cannot be None. Please provide a valid sheet name.")
+            
+            #df = pd.read_excel(BytesIO(file_bytes), sheet_name=sheet_name, engine='openpyxl',header=1,index_col=None)
+            df = pd.read_excel(file_bytes, sheet_name=sheet_name, engine='openpyxl')
+            # Save result in runtime variable
+        else :   
+            excelFilePath = uploadFileTarget(context, file_path)
+            logger.debug(f"Opening Excel file: {excelFilePath}")
+            # Read the Excel sheet
+            #df = pd.read_excel(excelFilePath, sheet_name=sheet_name, engine='openpyxl',header=1,index_col=None)
+            df = pd.read_excel(excelFilePath, sheet_name=sheet_name, engine='openpyxl')
 
         # Ensure the row exists
-        if row_number >= len(df):
-            raise CustomError(f"Row number {row_number} is out of range. Max rows: {len(df)}")
-
+        if row_index >= len(df):
+            raise CustomError(f"Row number {row_index} is out of range. Max rows: {len(df)}")
+        
+    
         # Fetch the row as a dictionary (column_name -> value)
-        row_data = df.iloc[row_number].to_dict()
+        row_data = df.iloc[row_index].to_dict()
         logger.debug(f"Row data: {row_data}")
 
         # Variables to exclude from overriding
         excluded_variables = {"feature_id", "feature_name"}
-
-        # Store each key-value pair in runtime variables except excluded ones
+        
+        
+          
+        # --- Store each key/value as runtime variable except excluded keys ---
         for key, value in row_data.items():
-            if key not in excluded_variables:  # Skip overriding feature_id and feature_name
-                addTestRuntimeVariable(context, key, str(value), save_to_step_report=True)  # Convert value to string
+            if key not in excluded_variables:
+                addTestRuntimeVariable(context, key, str(value), save_to_step_report=True)
+                logger.debug(f"Stored variable: {key} = {value}")
             else:
                 logger.debug(f"Skipping variable: {key}, to prevent overriding.")
-
+          
     except Exception as err:
         logger.error("Error reading Excel file", exc_info=True)
         raise CustomError(f"Error reading Excel file: {err}")
+    
 
 # Reads all rows from an Excel file for a given sheet and stores the data as a list of dictionaries in a runtime variable.
 # Example: Read all rows from Excel file "uploads/data.xlsx" sheet "Sheet1" and store in "data"
@@ -353,29 +418,57 @@ def read_excel_step(context, file_path, sheet_name, row_number):
 def read_all_excel_rows_step(context, file_path, sheet_name, variable_name):
 
     context.STEP_TYPE = context.PREVIOUS_STEP_TYPE
-
+    
     try:
-        # Resolve the uploaded Excel file path
-        excelFilePath = uploadFileTarget(context, file_path)
-        logger.debug(f"Opening Excel file: {excelFilePath}")
+        
+        # When user want to read file from sharepoint just pass sharepoint/ infront of file instead of upload
+        if file_path.strip().lower().startswith("sharepoint"):
+            
+            if context.file_reader is None:
+                raise CustomError("SharePoint credentials are not configured. Please contact the administrator to use this feature.")
+            
+            # Read from SharePoint
+            file_bytes = context.file_reader.get_file_bytes_from_sharepoint(file_path)
+            logger.debug(f"Fetched file bytes from SharePoint: type={type(file_bytes)}, length={len(file_bytes) if file_bytes else 0}")
+           
+            
+            if not file_bytes:
+                raise CustomError(f"Failed to fetch file bytes from SharePoint for path: {file_path}")
 
-        # Load the Excel sheet into a DataFrame
-        df = pd.read_excel(excelFilePath, sheet_name=sheet_name, engine='openpyxl')
+            if not sheet_name:
+                raise CustomError("Sheet name cannot be None. Please provide a valid sheet name.")
+            
+            df = pd.read_excel(file_bytes, sheet_name=sheet_name, engine='openpyxl', dtype=str)
+            
+        else : 
+            # Resolve the uploaded Excel file path
+            excelFilePath = uploadFileTarget(context, file_path)
+            logger.debug(f"Opening Excel file: {excelFilePath}")
 
+            # Load the Excel sheet into a DataFrame
+            df = pd.read_excel(excelFilePath, sheet_name=sheet_name, engine='openpyxl', dtype=str)
+
+        df = df.fillna('')
         if df.empty:
             raise CustomError(f"The Excel sheet '{sheet_name}' is empty.")
-
+        
+       
         # Convert DataFrame to a list of row dictionaries (list[dict])
         rows_as_dict_list = df.to_dict(orient="records")
-        
-        logger.debug(f"Storing sheet data in variable '{variable_name}': total rows {len(rows_as_dict_list)}")
 
+
+        logger.debug(f"Storing sheet data in variable '{variable_name}': total rows {len(rows_as_dict_list)}")
+        
+        
         # Store in runtime variable
         addTestRuntimeVariable(context, variable_name, rows_as_dict_list, save_to_step_report=True)
+        logger.debug(f"Stored data from Excel  into variable '{variable_name}': {rows_as_dict_list}")
 
     except Exception as err:
         logger.error("Error reading Excel file", exc_info=True)
         raise CustomError(f"Error reading Excel file: {err}")
+       
+
 
 # Reads data from an Excel file for a given sheet and row number,
 # then stores the row's data as individual runtime variables.
@@ -383,31 +476,57 @@ def read_all_excel_rows_step(context, file_path, sheet_name, variable_name):
 @step(u'Read data from Excel file "{file_path}" sheet "{sheet_name}" considering header row "{header_row_number}" value row "{value_row_number}" and store in runtime variables')
 @done(u'Read data from Excel file "{file_path}" sheet "{sheet_name}" considering header row "{header_row_number}" value row "{value_row_number}" and store in runtime variables')
 def read_excel_row_to_environment(context, file_path, sheet_name, header_row_number=None, value_row_number=None):
+    
+        
     try:
-        send_step_details(context, f"Checking excel file path")    
-        excelFilePath = uploadFileTarget(context, file_path)
-        
-        logger.debug("Checking sheets in the excel")
-        xls = pd.ExcelFile(excelFilePath)
-        # Validate the sheet name
-        if sheet_name not in xls.sheet_names:
-            raise CustomError(f"Sheet name '{sheet_name}' not found in the Excel file. Available sheets: {xls.sheet_names}")
+            
+        # Convert row number to an integer
+        row_index = int(value_row_number)-1
+            
+        # When user want to read file from sharepoint just pass sharepoint/ infront of file instead of upload
+        if file_path.strip().lower().startswith("sharepoint"):
+            if context.file_reader is None:
+                raise CustomError("SharePoint credentials are not configured. Please contact the administrator to use this feature.")
 
-        logger.debug(f"Reading excel sheet {sheet_name}")
-        # Read the specified sheet from the Excel file
-        send_step_details(context, f"Reading row")    
-        df = pd.read_excel(excelFilePath, sheet_name=sheet_name, header=None)
-        
-        logger.debug(f"table rows: {len(df)}")
+            
+            # Read from SharePoint
+            file_bytes = context.file_reader.get_file_bytes_from_sharepoint(file_path)
+            logger.debug(f"Fetched file bytes from SharePoint: type={type(file_bytes)}, length={len(file_bytes) if file_bytes else 0}")
+            
+                
+            if not file_bytes:
+                raise CustomError(f"Failed to fetch file bytes from SharePoint for path: {file_path}")
+
+            if not sheet_name:
+                raise CustomError("Sheet name cannot be None. Please provide a valid sheet name.")
+                
+            df = pd.read_excel(file_bytes, sheet_name=sheet_name, engine='openpyxl')
+            
+        else : 
+            send_step_details(context, f"Checking excel file path")    
+            excelFilePath = uploadFileTarget(context, file_path)
+                
+            logger.debug("Checking sheets in the excel")
+            xls = pd.ExcelFile(excelFilePath)
+            # Validate the sheet name
+            if sheet_name not in xls.sheet_names:
+                raise CustomError(f"Sheet name '{sheet_name}' not found in the Excel file. Available sheets: {xls.sheet_names}")
+
+            logger.debug(f"Reading excel sheet {sheet_name}")
+            # Read the specified sheet from the Excel file
+            send_step_details(context, f"Reading row")    
+            df = pd.read_excel(excelFilePath, sheet_name=sheet_name, header=None)
+                
+            logger.debug(f"table rows: {len(df)}")
+                
         # If specific row indices are provided, set header and select data row
         if header_row_number is not None and value_row_number is not None:
             # Ensure the row indices are within the DataFrame's range
             table_rows = len(df)+1
-            header_row_number = int(header_row_number)
-            value_row_number = int(value_row_number)
+            header_row_number = int(header_row_number)-1
+            value_row_number = int(value_row_number)-1
             
-            header_row_number = header_row_number - 1
-            value_row_number = value_row_number - 1
+            
             
             if not 0 <= header_row_number <= table_rows:
                 raise CustomError(f"Invalid header row index {header_row_number}, available rows are between 1 to {table_rows}")
@@ -421,25 +540,31 @@ def read_excel_row_to_environment(context, file_path, sheet_name, header_row_num
         if header_row_number >= 0:
             # Set the header using the specified header_row
             df.columns = df.iloc[header_row_number]
+        
+        
         # Select the specified value_row
         df = df.loc[:, ~df.columns.isnull() & (df.columns != '')]
+        
+        
+        
         if len(df.axes[1]) > 0:
             df = df.iloc[[value_row_number]]
             df = df.fillna('')
             
             row_data = df.to_dict(orient='records')
-            # Variables to exclude from overriding
-            excluded_variables = {"feature_id", "feature_name"}
             
+             # Variables to exclude from overriding
+            excluded_variables = {"feature_id", "feature_name"}
+
             # Store each key-value pair in runtime variables except excluded ones
             for key, value in row_data[0].items():
                 if key not in excluded_variables:  # Skip overriding feature_id and feature_name
                     addTestRuntimeVariable(context, key, str(value), save_to_step_report=True)  # Convert value to string
                 else:
                     logger.debug(f"Skipping variable: {key}, to prevent overriding.")
-        else:
+        else: 
             add_step_execution_notes(context, f"No variables found to import, May be header : {header_row_number} was empty")
-
+            
     except Exception as e:
         logger.exception(e)
         raise CustomError(e)

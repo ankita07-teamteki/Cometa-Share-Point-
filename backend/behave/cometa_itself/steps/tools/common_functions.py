@@ -112,6 +112,8 @@ _executor = ThreadPoolExecutor(max_workers=4)
 
 def _async_post(url, headers=None, json=None):
     def _task():
+        # logger.debug("body to save")
+        # logger.debug(json)
         try:
             logger.debug(f"Async POST to {url} with headers: {headers}")
             requests.post(url, headers=headers, json=json)
@@ -360,7 +362,7 @@ def addTestRuntimeVariable(context, variable_name, variable_value, save_to_step_
         env_variables.append(new_variable)
         addStepVariableToContext(context, new_variable, save_to_step_report)
 
-    context.VARIABLES = json.dumps(env_variables)
+    context.VARIABLES = json.dumps(env_variables, default=str)
 
 
 def addVariable(context, variable_name, result, encrypted=False, save_to_step_report=False):
@@ -825,7 +827,7 @@ def saveToDatabase(
     elif notes_data=={} and context.LAST_STEP_VARIABLE_AND_VALUE is not None:
         notes_data = {
             "title": "Created Variables Value",
-            "content": json.dumps(context.LAST_STEP_VARIABLE_AND_VALUE)
+            "content": json.dumps(context.LAST_STEP_VARIABLE_AND_VALUE,default=str)
         }
               
     data = {

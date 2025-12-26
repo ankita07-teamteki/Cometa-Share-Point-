@@ -615,6 +615,8 @@ class VariablesSerializer(serializers.ModelSerializer, VariablesMixin):
     environment_name = serializers.CharField( source='environment.environment_name', read_only=True)
     # feature_name
     feature_name = serializers.CharField( source='feature.feature_name', read_only=True)
+    # Add department_settings
+    settings = serializers.JSONField(source='department.settings', read_only=True)
     class Meta:
         model = Variable
         fields = '__all__'

@@ -456,3 +456,4 @@ class UploadFile():
             getFileContent(self.file)
         except Exception as err:
             logger.warning(f"{self.file.name} is not DDR Ready.")
+

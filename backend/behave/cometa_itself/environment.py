@@ -1,10 +1,7 @@
 from selenium import webdriver
-
 from selenium.webdriver.firefox.options import Options as FirefoxOptions
-
 # for chromium based browsers like Chrome, Edge and Opera
 from selenium.webdriver.chromium.options import ChromiumOptions
-
 from selenium.webdriver.common.proxy import Proxy, ProxyType
 import time, requests, json, os, datetime, xml.etree.ElementTree as ET, subprocess, traceback, signal, sys, itertools, glob, logging, re, threading
 
@@ -30,6 +27,7 @@ from utility.encryption import *
 from utility.configurations import ConfigurationManager, load_configurations
 from modules.ai import AI
 from tools.models import Condition
+from tools.file_reader_utils import FileReader
 # from tools.kubernetes_service import KubernetesServiceManager
 
 LOGGER_FORMAT = "\33[96m[%(asctime)s.%(msecs)03d][%(feature_id)s][%(current_step)s/%(total_steps)s][%(levelname)s][%(filename)s:%(lineno)d](%(funcName)s) -\33[0m %(message)s"
@@ -65,7 +63,8 @@ DOMAIN = ConfigurationManager.get_configuration("COMETA_DOMAIN", "")
 S3ENABLED = ConfigurationManager.get_configuration("COMETA_S3_ENABLED", False) == "True"
 ENCRYPTION_START = ConfigurationManager.get_configuration("COMETA_ENCRYPTION_START", "")
 COMETA_AI_ENABLED =  ConfigurationManager.get_configuration("COMETA_FEATURE_AI_ENABLED", False) == "True"
-COMETA_FEATURE_DATABASE_ENABLED =  ConfigurationManager.get_configuration("COMETA_FEATURE_DATABASE_ENABLED", False) == "True"
+COMETA_FEATURE_SHAREPOINT_ENABLED = ConfigurationManager.get_configuration("COMETA_FEATURE_SHAREPOINT_ENABLED", False) == "True"
+COMETA_FEATURE_DATABASE_ENABLED =  ConfigurationManager.get_configuration("COMETA_FEATURE_DATABASE_ENABLED", True) == "True"
 IS_KUBERNETES_DEPLOYMENT = ConfigurationManager.get_configuration("COMETA_DEPLOYMENT_ENVIRONMENT", "docker") == "kubernetes"
 USE_COMETA_BROWSER_IMAGES = ConfigurationManager.get_configuration("USE_COMETA_BROWSER_IMAGES", "True") == "True"
 
@@ -228,7 +227,7 @@ def before_all(context):
             REDIS_IMAGE_ANALYSYS_QUEUE_NAME=REDIS_IMAGE_ANALYSYS_QUEUE_NAME,
             logger=logger,
         )
-
+    
     # get the data from the pickle file
     execution_data_file = os.environ.get("execution_data", None)
     if not execution_data_file:
@@ -263,6 +262,9 @@ def before_all(context):
     # logger.debug(context.VARIABLES)
     # job parameters if executed using schedule step
     context.PARAMETERS = os.environ["PARAMETERS"]
+    context.departments = os.environ["department"]
+    logger.info(f"context.departments: {context.departments}")
+    
     # telegram notification data if executed from telegram
     telegram_env = os.environ.get("telegram_notification", "{}")
     context.telegram_notification = json.loads(telegram_env)
@@ -385,7 +387,6 @@ def before_all(context):
 
     
     context.COMETA_FEATURE_DATABASE_ENABLED = COMETA_FEATURE_DATABASE_ENABLED
-    
     # ############# DATABASE RELATED SETTINGS ####################
     if COMETA_FEATURE_DATABASE_ENABLED:
         # keeps track of database connections, so that test can be performed in the multiple databases with in the same test
@@ -407,7 +408,62 @@ def before_all(context):
     context.record_video = data["video"] if "video" in data else False
     logger.debug(f"context.record_video {context.record_video }")
     
-    # read the steps from the step json file which is created by django container in the file system
+    
+    # Feat(sharepoint): add initial SharePoint configuration and feature flag handling
+    context.COMETA_FEATURE_SHAREPOINT_ENABLED = COMETA_FEATURE_SHAREPOINT_ENABLED
+    logger.debug(f"Final COMETA_FEATURE_SHAREPOINT_ENABLED: {COMETA_FEATURE_SHAREPOINT_ENABLED}")
+    
+    if COMETA_FEATURE_SHAREPOINT_ENABLED:
+        
+        # Step 1: Fetch department settings safely
+        logger.debug("[SharePoint] Fetching department settings...")
+        settings = context.department.get("settings", {})
+        logger.debug(f"[SharePoint] Department settings fetched: {settings}")
+            
+        # Step 2: Extract SharePoint settings
+        sharepoint_settings = settings.get("sharepoint_settings", {})
+        logger.debug(f"[SharePoint] Extracted SharePoint settings: {sharepoint_settings}")
+            
+        # Step 3: Extract credentials
+        TENANT_ID = sharepoint_settings.get("tenant_id")
+        CLIENT_ID = sharepoint_settings.get("client_id")
+        CLIENT_SECRET = sharepoint_settings.get("client_secret")
+        SITE_NAME = sharepoint_settings.get("site_name")
+        SHARE_POINT_HOSTNAME = sharepoint_settings.get("share_point_hostname")
+        
+        fields = {
+            "tenant_id": TENANT_ID,
+            "client_id": CLIENT_ID,
+            "client_secret": CLIENT_SECRET,
+            "site_name": SITE_NAME,
+            "share_point_hostname": SHARE_POINT_HOSTNAME,
+        }
+        
+        filled_fields = [key for key, value in fields.items() if value]
+        empty_fields = [key for key, value in fields.items() if not value]
+            
+        # Step 4: Determine if FileReader should be initialized
+        if filled_fields and not empty_fields:
+            # All credentials present → initialize FileReader
+            context.file_reader = FileReader(TENANT_ID, CLIENT_ID, CLIENT_SECRET, SITE_NAME, SHARE_POINT_HOSTNAME)
+            logger.debug("[SharePoint] All credentials present — FileReader initialized successfully.")
+        elif not filled_fields:
+            # All fields empty → feature remains disabled implicitly (no assignment)
+            logger.debug("[SharePoint] All credentials empty — SharePoint feature not initialized, FileReader skipped.")
+        else:
+            # Some fields missing → error
+            error_msg = f"[SharePoint] Missing SharePoint credentials for fields: {', '.join(empty_fields)}. All fields required if feature is configured."
+            logger.error(error_msg)
+            raise ValueError(error_msg)
+        
+    else:
+        logger.debug("[SharePoint] Feature flag disabled — skipping SharePoint initialization.")
+ 
+    
+      
+        
+        
+    
     logger.debug(f"FEATURE_JSON_FILE: {os.environ['FEATURE_JSON_FILE']}")
     with open(os.environ['FEATURE_JSON_FILE'], 'r') as f:
         context.steps = json.load(f)
@@ -1077,15 +1133,15 @@ def after_all(context):
                 os.rmdir(download_dir)
 
         # do some cleanup and remove all the temp files generated during the feature
-        logger.debug("Cleaning temp files: {}".format(pformat(temp_files)))
-        for tempfile in set(temp_files):
-            try:
-                os.remove(tempfile)
-            except Exception as err:
-                logger.error(
-                    f"Something went wrong while trying to delete temp file: {tempfile}"
-                )
-                logger.exception(err)
+        # logger.debug("Cleaning temp files: {}".format(pformat(temp_files)))
+        # for tempfile in set(temp_files):
+        #     try:
+        #         os.remove(tempfile)
+        #     except Exception as err:
+        #         logger.error(
+        #             f"Something went wrong while trying to delete temp file: {tempfile}"
+        #         )
+        #         logger.exception(err)
 
     
     # Create a thread to run the clean_up_and_mail function

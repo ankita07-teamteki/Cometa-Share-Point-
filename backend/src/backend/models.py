@@ -1067,6 +1067,7 @@ class Feature_result(SoftDeletableModel):
     department_id = models.IntegerField(blank=True)
     department_name = models.CharField(max_length=100, blank=True)
     description = models.TextField(null=True, blank=True, default=None)
+    #department_settings = models.JSONField(default=dict, blank=True)
     browser = models.JSONField(default=dict)
     # mobile is json fields which stores the browser configuration and 
     # It contains the session ids which is used as a recording name 

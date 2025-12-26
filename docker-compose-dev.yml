@@ -196,10 +196,9 @@ services:
       #  and save mime configuration files with in the apache folder
       - ./data/front/apache2/conf:/usr/local/apache2/cometa_conf
       - ./data/front/apache2/certs:/share/apache2/certs
-      - ./data/front/apache2/certs:/share/apache2/certs
       - ./data/cometa/screenshots:/screenshots
       - ./data/cometa/videos:/videos
-    working_dir: /code/front
+    working_dir: /code/front  
     ports:
       - "443:443"
       - "4200:4200"

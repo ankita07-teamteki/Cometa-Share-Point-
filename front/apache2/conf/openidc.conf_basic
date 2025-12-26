@@ -2,8 +2,8 @@
 Listen 80
 Listen 443
 SSLEngine on
-SSLCertificateFile /share/apache2/certs/apache-selfsigned.crt
-SSLCertificateKeyFile /share/apache2/private/apache-selfsigned.key
+SSLCertificateFile /share/apache2/certs/apache-self-signed.crt
+SSLCertificateKeyFile /share/apache2/private/apache-self-signed.key
 
 #error_page  404              /404.html;
 Header set Access-Control-Allow-Origin "*"

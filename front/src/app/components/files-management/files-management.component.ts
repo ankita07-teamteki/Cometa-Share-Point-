@@ -1,14 +1,14 @@
-import { 
-  Component, 
-  Input, 
-  Output, 
-  EventEmitter, 
-  OnInit, 
+import {
+  Component,
+  Input,
+  Output,
+  EventEmitter,
+  OnInit,
   OnDestroy,
   OnChanges,
   SimpleChanges,
-  ViewChild, 
-  ElementRef, 
+  ViewChild,
+  ElementRef,
   TemplateRef,
   ChangeDetectionStrategy,
   ChangeDetectorRef,
@@ -68,7 +68,63 @@ interface Department {
   department_name: string;
   files: UploadedFile[];
   selected?: boolean;
+  settings?: any;
 }
+
+interface UploadedFile {
+  id: number;
+  name: string;
+  type: string;
+  mime: string;
+  size: number;
+  status: string;
+  is_removed?: boolean;
+  error?: {
+    status: string;
+    description: string;
+  };
+  uploaded_by: {
+    name: string;
+  };
+  created_on: string;
+  extras?: {
+    ddr?: any;
+  };
+  [key: string]: any; // Allow for dynamic properties
+}
+
+interface SharepointFile {
+  id: string;
+  name: string;
+  uploadedBy: string;
+  uploadedOn: string;
+  modified: string;
+  size: string;
+  [key: string]: string; // Allow for string-based dynamic properties
+}
+
+interface EmptyRow {
+  [key: string]: any;
+}
+
+interface ColumnDef {
+  field: string;
+  header?: string;
+  class?: string;
+  hide?: boolean;
+  type?: string;
+}
+
+interface ButtonDef {
+  type: string;
+  text: string;
+  icon: string;
+  tooltip: string;
+  color?: string;
+  click: (result: any) => void;
+  iif?: (row: any) => boolean;
+}
+
 
 // Define interface for the Department used by FileUploadService
 interface FileUploadDepartment {
@@ -121,51 +177,53 @@ export class FilesManagementComponent implements OnInit, OnDestroy, OnChanges {
   @Input() fileColumns: MtxGridColumn[] = [];
   @Input() showPanel: boolean = true;
   @Input() file_type: string = 'normal';
-  
+
   // Output events
   @Output() fileUploaded = new EventEmitter<UploadedFile[]>();
   @Output() fileDeleted = new EventEmitter<UploadedFile>();
   @Output() fileDownloaded = new EventEmitter<UploadedFile>();
   @Output() fileExecute = new EventEmitter<UploadedFile>();
   @Output() panelToggled = new EventEmitter<boolean>();
-  @Output() paginationChanged = new EventEmitter<{event: PageEvent, file?: UploadedFile}>();
+  @Output() paginationChanged = new EventEmitter<{ event: PageEvent, file?: UploadedFile }>();
   @Output() searchFocusChange = new EventEmitter<boolean>();
-  @Output() scheduleDataUpdated = new EventEmitter<{fileId: number, hasCron: boolean, cronExpression?: string}>();
-  
+  @Output() scheduleDataUpdated = new EventEmitter<{ fileId: number, hasCron: boolean, cronExpression?: string }>();
+  // Optionally accept from parent
+  @Input() isSharepointEnabledInput?: boolean;
   // View children for templates
   @ViewChild('editInput') editInput: ElementRef;
 
   @ViewChild('dynamicEditableCellTpl') dynamicEditableCellTpl: TemplateRef<any>;
-  
+
   @ViewChild('cellContextMenu') cellContextMenu: any;
 
-  
+
   // Component properties
   isLoadingFiles: boolean = false;
   expandedFileIds: Set<number> = new Set<number>();
   file_data: Record<string, any> = {};
   showRemovedFiles: boolean = false;
   deletingFileIds: Set<number> = new Set<number>(); // Track files being deleted
-  
+  isSharepointEnabled = false;
+
   // Static storage for deleted file IDs that persists across component instances
   private static globalDeletedFileIds: Set<number> = new Set<number>();
-  
+
   // Editing properties
   editingCell: { fileId: number, rowIndex: number, columnField: string } | null = null;
   editValue: any = null;
   originalCellValue: any = null;
   original_file_data: Record<number, any[]> = {};
   isDirty: Record<number, boolean> = {};
-  
+
   // Local copy of files for display
   displayFiles: UploadedFile[] = [];
-  
+
   // Properties for file search
   fileSearchTerm: string = '';
   searchInputFocused: boolean = false;
   private allCurrentlyRelevantFiles: UploadedFile[] = [];
   private searchTerms = new Subject<string>();
-  
+
   private focusSubscription: Subscription;
   private searchSubscription: Subscription;
 
@@ -173,22 +231,26 @@ export class FilesManagementComponent implements OnInit, OnDestroy, OnChanges {
   contextMenuRowIndex: number | null = null;
   contextMenuColumnField: string | null = null;
   contextMenuOpen: boolean = false;
-  
+  configValueBoolean: boolean = false;
+  isLoading = true;
+  sharepointFiles: SharepointFile[] = [];
+  private sharepointColumnsActive = false;
+
   // Keep original column definitions for cancel operation
   private original_columns: Record<number, MtxGridColumn[]> = {};
-  
+
   // Debouncing for save operations to prevent spam
   private saveDebounceTimers: Record<number, any> = {};
-  
+
   // Track which files have schedules for conditional icon coloring
   fileScheduleStatus: { [fileId: number]: boolean } = {};
-  
+
   // Track files currently being processed to avoid duplicate API calls
   schedulingInProgress: Set<number> = new Set();
-  
+
   // Store cron expressions for files with schedules
   fileScheduleCronExpressions: { [fileId: number]: string } = {};
-  
+
   constructor(
     private cdRef: ChangeDetectorRef,
     private _http: HttpClient,
@@ -198,7 +260,7 @@ export class FilesManagementComponent implements OnInit, OnDestroy, OnChanges {
     private inputFocusService: InputFocusService,
     private _snackBar: MatSnackBar,
     private log: LogService
-  ) {}
+  ) { }
 
   // Handle ESC key when context menu is open
   @HostListener('document:keydown.escape', ['$event'])
@@ -206,7 +268,7 @@ export class FilesManagementComponent implements OnInit, OnDestroy, OnChanges {
     // Check if context menu is actually visible in DOM (more reliable than our state tracking)
     const contextMenuElement = document.querySelector('.ngx-contextmenu') as HTMLElement;
     const isContextMenuVisible = contextMenuElement && contextMenuElement.style.display !== 'none';
-    
+
     // Use DOM check as the primary indicator, with fallback to our state tracking
     if ((isContextMenuVisible || this.contextMenuOpen) && this.cellContextMenu) {
       // Close context menu and prevent event propagation
@@ -217,6 +279,70 @@ export class FilesManagementComponent implements OnInit, OnDestroy, OnChanges {
     }
   }
 
+  /**
+   * Configure `fileColumns` according to SharePoint feature flag.
+   * When SharePoint is enabled we enforce a reduced column set:
+   * ID, File Name, Type, Size, Uploaded By, Uploaded On, Options
+   */
+  private applySharepointColumnConfig(): void {
+    this.log.msg('4', 'Applying SharePoint-specific file columns', 'Init');
+
+    this.sharepointColumnsActive = true;
+    this.fileColumns = [
+      { header: 'File Name', field: 'name', sortable: true, class: 'name' },
+      { header: 'Size', field: 'size', sortable: false },
+      { header: 'Uploaded By', field: 'uploaded_by', sortable: true },
+      { header: 'Uploaded On', field: 'created_on', sortable: true },
+      {
+        header: 'Options',
+        field: 'options',
+        right: '0px',
+        type: 'button',
+        buttons: [
+          {
+            type: 'icon',
+            text: 'content_copy',
+            icon: 'content_copy',
+            tooltip: 'Copy file name',
+            click: (result: SharepointFile) => {
+              const fileName = (result && (result.name || (result as any).file_name)) || '';
+              // Try modern clipboard API first
+              if (navigator && (navigator as any).clipboard && (navigator as any).clipboard.writeText) {
+                (navigator as any).clipboard.writeText(fileName)
+                  .then(() => {
+                    this._snackBar.open('File name copied to clipboard', 'Close', { duration: 2000 });
+                  })
+                  .catch(() => {
+                    this._snackBar.open('Could not copy file name', 'Close', { duration: 3000 });
+                  });
+              } else {
+                // Fallback for older browsers
+                const textarea = document.createElement('textarea');
+                textarea.value = fileName;
+                textarea.style.position = 'fixed';
+                textarea.style.left = '-9999px';
+                document.body.appendChild(textarea);
+                textarea.select();
+                try {
+                  document.execCommand('copy');
+                  this._snackBar.open('File name copied to clipboard', 'Close', { duration: 2000 });
+                } catch (err) {
+                  this._snackBar.open('Could not copy file name', 'Close', { duration: 3000 });
+                }
+                textarea.remove();
+              }
+            },
+            iif: (row: any) => !row?.is_removed,
+          }
+        ]
+      }
+    ];
+
+    // Ensure our button handlers and status column logic are applied
+    this.ensureActionButtonsUseComponentMethods();
+    this.loadColumnVisibilitySettings();
+  }
+
   // Context menu event handlers
   onContextMenuShow(): void {
     this.contextMenuOpen = true;
@@ -225,14 +351,30 @@ export class FilesManagementComponent implements OnInit, OnDestroy, OnChanges {
   onContextMenuHide(): void {
     this.contextMenuOpen = false;
   }
-  
+
   ngOnInit(): void {
+
+
+    // Priority: parent input (if provided) > fetch from backend
+    if (typeof this.isSharepointEnabledInput === 'boolean') {
+      this.isSharepointEnabled = this.isSharepointEnabledInput;
+      // Apply columns according to the provided flag
+      if (this.isSharepointEnabled) {
+        this.applySharepointColumnConfig();
+      } else {
+        this.sharepointFiles = [];
+        this.initializeFileColumns(this.sharepointColumnsActive);
+      }
+      // continue initialization (don't return)
+    }
+
+
     // Sync deletingFileIds with the global static storage
     this.deletingFileIds = new Set(FilesManagementComponent.globalDeletedFileIds);
-    
+
     // Initialize displayFiles from department.files but respect the showRemovedFiles setting
     this.updateDisplayFiles();
-    
+
     // Check schedule status for all files if file_type is datadriven
     if (this.file_type === 'datadriven' && this.displayFiles.length > 0) {
       // Give the grid time to render before checking schedules
@@ -240,7 +382,7 @@ export class FilesManagementComponent implements OnInit, OnDestroy, OnChanges {
         this.checkAllFileSchedules();
       }, 100);
     }
-    
+
     // Subscribe to input focus events
     this.focusSubscription = this.inputFocusService.inputFocus$.subscribe((inputFocused) => {
       // Cancel edit if user clicks outside and an edit is in progress
@@ -252,7 +394,7 @@ export class FilesManagementComponent implements OnInit, OnDestroy, OnChanges {
         );
       }
     });
-    
+
     // Set up debounced search
     this.searchSubscription = this.searchTerms.pipe(
       debounceTime(250), // Wait 250ms after last keystroke
@@ -260,15 +402,60 @@ export class FilesManagementComponent implements OnInit, OnDestroy, OnChanges {
     ).subscribe(() => {
       this._applySearchFilter();
     });
-    
+
+
+
+    this._api.getCometaConfigurations().subscribe({
+      next: (res: any[]) => {
+        const config_feature_sharepoint = res.find(
+          (item: any) => item.configuration_name === 'COMETA_FEATURE_SHAREPOINT_ENABLED'
+        );
+
+        if (config_feature_sharepoint) {
+          // Convert safely to boolean
+          this.configValueBoolean = !!JSON.parse(config_feature_sharepoint.configuration_value.toLowerCase());
+        }
+
+        console.log('configValueBoolean:', this.configValueBoolean);
+
+        if (typeof this.isSharepointEnabledInput === 'boolean') {
+          this.isSharepointEnabled = this.isSharepointEnabledInput;
+        } else {
+          this.isSharepointEnabled =
+            !!this.configValueBoolean &&
+            this.isDepartmentSharepointEnabled(this.department);
+        }
+
+        // Ensure view updates when using OnPush change detection
+        try { this.cdRef.detectChanges(); } catch (e) { /* noop if view already destroyed */ }
+        this.isLoading = false;
+
+        // Sync internal flag and apply appropriate columns / data
+        if (this.isSharepointEnabled) {
+          this.applySharepointColumnConfig();
+          this.fetchSharepointFilesForDepartment();
+        } else {
+          this.sharepointFiles = [];
+          this.initializeFileColumns(this.sharepointColumnsActive);
+        }
+      },
+      error: (err: any) => {
+        console.error('Error loading configuration:', err);
+        this.isLoading = false;
+      },
+
+
+    });
+
+
     // Initialize default file columns if none provided
     if (!this.fileColumns || this.fileColumns.length === 0) {
       this.initializeFileColumns();
     } else {
-      
+
       // Make sure action buttons use our methods
       this.ensureActionButtonsUseComponentMethods();
-      
+
       // Only allow expansion for CSV or Excel files
       const statusColumn = this.fileColumns.find(col => col.field === 'status');
       if (statusColumn) {
@@ -295,10 +482,10 @@ export class FilesManagementComponent implements OnInit, OnDestroy, OnChanges {
           this.expandedFileIds = new Set(parsedIds);
           this.log.msg('4', `Loaded expanded file IDs from localStorage: ${parsedIds.length}`, 'Init');
 
-          
+
           // Save the expanded file IDs back to localStorage to ensure consistency
           this.saveExpandedFileIds();
-          
+
           // Initialize file data for each expanded file
           if (this.displayFiles && this.displayFiles.length > 0) {
             // Use setTimeout to ensure this runs after the component is fully initialized
@@ -321,7 +508,7 @@ export class FilesManagementComponent implements OnInit, OnDestroy, OnChanges {
     // Log initial state
     this.log.msg('4', 'Files management component initialized', 'Init');
   }
-  
+
   ngOnDestroy(): void {
     if (this.focusSubscription) {
       this.focusSubscription.unsubscribe();
@@ -329,7 +516,7 @@ export class FilesManagementComponent implements OnInit, OnDestroy, OnChanges {
     if (this.searchSubscription) {
       this.searchSubscription.unsubscribe();
     }
-    
+
     // Clean up debounce timers to prevent memory leaks
     Object.values(this.saveDebounceTimers).forEach(timer => {
       if (timer) {
@@ -337,30 +524,31 @@ export class FilesManagementComponent implements OnInit, OnDestroy, OnChanges {
       }
     });
     this.saveDebounceTimers = {};
-    
+
     // Clear any remaining fullDatasets to free memory
     Object.keys(this.file_data).forEach(fileId => {
       this._clearFullDataset(Number(fileId));
     });
-    
+
     // Note: We don't clear deletingFileIds here since it syncs with the static globalDeletedFileIds
   }
-  
+
   // Initialize default file columns
-  private initializeFileColumns(): void {
-    if (this.fileColumns && this.fileColumns.length > 0) {
+  private initializeFileColumns(force = false): void {
+    if (!force && this.fileColumns && this.fileColumns.length > 0) {
       // User has provided custom columns, use those
       this.log.msg('4', 'Using custom file columns provided by parent', 'Init');
       return;
     }
-    
+
     this.log.msg('4', 'Initializing default file columns', 'Init');
+    this.sharepointColumnsActive = false;
     this.fileColumns = [
       {
         header: 'ID',
         field: 'id',
         sortable: true,
-        class: 'name' 
+        class: 'name'
       },
       {
         header: 'Status',
@@ -455,12 +643,12 @@ export class FilesManagementComponent implements OnInit, OnDestroy, OnChanges {
       }
     ];
   }
-  
+
   // Event handlers
   togglePanel(state: boolean): void {
     this.panelToggled.emit(state);
   }
-  
+
   onUploadFile(event: any): void {
     if (!event.target.files || event.target.files.length === 0) {
       return;
@@ -483,14 +671,14 @@ export class FilesManagementComponent implements OnInit, OnDestroy, OnChanges {
       event.target.value = '';
       return;
     }
-    
+
     // Check for data-driven file type restrictions
     if (this.file_type === 'datadriven') {
       const invalidFiles = filesArray.filter(file => {
         const name = file.name.toLowerCase();
         return !(name.endsWith('.csv') || name.endsWith('.xls') || name.endsWith('.xlsx'));
       });
-      
+
       if (invalidFiles.length > 0) {
         const invalidFileNames = invalidFiles.map(f => f.name).join(', ');
         this._snackBar.open(
@@ -501,32 +689,32 @@ export class FilesManagementComponent implements OnInit, OnDestroy, OnChanges {
             panelClass: ['cometa-snackbar']
           }
         );
-        
+
         event.target.value = '';
         return;
       }
     }
-    
+
     // Check for duplicate files
     if (this.department && this.department.files) {
       const existingFilenames = this.department.files
         .filter(f => !f.is_removed)
         .map(f => f.name.toLowerCase());
-      
-      const duplicates = filesArray.filter(f => 
+
+      const duplicates = filesArray.filter(f =>
         existingFilenames.includes(f.name.toLowerCase())
       );
-      
+
       if (duplicates.length > 0) {
-        const message = duplicates.length === 1 
-          ? `File "${duplicates[0].name}" already exists.` 
+        const message = duplicates.length === 1
+          ? `File "${duplicates[0].name}" already exists.`
           : `${duplicates.length} files already exist.`;
-          
+
         this._snackBar.open(message, 'OK', {
           duration: 5000,
           panelClass: ['cometa-snackbar']
         });
-        
+
         // If all files are duplicates, clear the input and return
         if (duplicates.length === filesArray.length) {
           event.target.value = '';
@@ -534,31 +722,31 @@ export class FilesManagementComponent implements OnInit, OnDestroy, OnChanges {
         }
       }
     }
-    
+
     this.isLoadingFiles = true;
     this.cdRef.markForCheck();
-    
+
     // Create form data
     let formData: FormData = new FormData();
     let files = event.target.files;
-    
+
     for (let file of files) {
       formData.append('files', file);
     }
-    
+
     formData.append('department_id', this.department.department_id.toString());
     formData.append('file_type', this.file_type);
-    
+
     // Create a compatible department object with department_name
     const compatibleDepartment = {
       department_id: this.department.department_id,
       department_name: this.department.department_name || '',
       files: this.department.files || []
     };
-    
+
     // Use type assertion to bypass TypeScript's type checking
-    this.fileUpload.startUpload(files, formData, compatibleDepartment as any, {name: 'User'});
-    
+    this.fileUpload.startUpload(files, formData, compatibleDepartment as any, { name: 'User' });
+
     // Simply emit an empty array after a short delay to simulate completion
     setTimeout(() => {
       this.isLoadingFiles = false;
@@ -567,44 +755,44 @@ export class FilesManagementComponent implements OnInit, OnDestroy, OnChanges {
       this.cdRef.markForCheck();
     }, 500);
   }
-  
+
   onDeleteFile(file: UploadedFile): void {
     this.log.msg('4', `Delete file clicked: ${file.id}`, 'Delete');
-    
+
     // Prevent duplicate delete attempts
     if (file.id && !this.deletingFileIds.has(file.id)) {
       this.deletingFileIds.add(file.id);
       FilesManagementComponent.globalDeletedFileIds.add(file.id); // Add to global storage
-      
+
       const dialogRef = this._dialog.open(SureRemoveFileComponent, {
         data: {
           file: file
         },
         disableClose: true
       });
-      
+
       dialogRef.afterClosed().subscribe(result => {
         if (result) {
           this.log.msg('4', `Delete confirmed for file: ${file.id}`, 'Delete');
-          
+
           // Update local state instead of department directly
           if (this.displayFiles && this.displayFiles.length) {
             this.displayFiles = this.displayFiles.filter(f => f.id !== file.id);
-            
+
             // Force change detection to update the UI
             this.cdRef.markForCheck();
           }
-          
+
           // Also remove any expanded state for this file
           this.expandedFileIds.delete(file.id);
           delete this.file_data[file.id];
           delete this.original_file_data[file.id];
           delete this.isDirty[file.id];
           this.saveExpandedFileIds();
-          
+
           // Emit the event to the parent component to handle the deletion
           this.fileDeleted.emit(file);
-          
+
           // Keep the file ID in deletingFileIds to prevent re-deletion attempts
         } else {
           // User cancelled, remove from deletingFileIds
@@ -618,45 +806,45 @@ export class FilesManagementComponent implements OnInit, OnDestroy, OnChanges {
       this.log.msg('3', `File ${file.id} is already being deleted or was deleted, ignoring duplicate request`, 'Delete');
     }
   }
-  
+
   onDownloadFile(file: UploadedFile): void {
     this.log.msg('4', `Download file clicked: ${file.id}`, 'Download');
-    
+
     // First emit the event - parent component should handle the download
     this.fileDownloaded.emit(file);
   }
-  
+
   updateFilePagination(event: PageEvent, file?: UploadedFile): void {
     this.log.msg('4', `Pagination event: ${event.pageIndex}/${event.pageSize}, File: ${file?.id}`, 'Pagination');
-    
+
     // Always emit the pagination event
     this.paginationChanged.emit({ event, file });
-    
+
     // If we have a file and it's in our file_data, update pagination and fetch data
     if (file && file.id && this.file_data[file.id]) {
       const fileId = file.id;
       this.log.msg('4', `Updating pagination for file ID: ${fileId}`, 'Pagination');
-      
+
       if (!this.file_data[fileId].params) {
         this.file_data[fileId].params = {};
       }
-      
+
       this.file_data[fileId].params.page = event.pageIndex;
       this.file_data[fileId].params.size = event.pageSize;
-      
+
       // Check if the file has unsaved changes
       if (this.isDirty[fileId]) {
         // Check if we need to fetch complete dataset first
         if (!this.file_data[fileId].fullDataset) {
-          const hasAllData = !this.file_data[fileId].showPagination || 
-                           (this.file_data[fileId].total === this.file_data[fileId].file_data.length);
-          
+          const hasAllData = !this.file_data[fileId].showPagination ||
+            (this.file_data[fileId].total === this.file_data[fileId].file_data.length);
+
           if (!hasAllData && this.file_data[fileId].showPagination) {
             this._fetchCompleteDatasetForDirtyFile(fileId, file);
             return; // Exit early, _fetchCompleteDatasetForDirtyFile will handle pagination
           }
         }
-        
+
         // Implement client-side pagination for dirty data
         this._applyClientSidePagination(fileId);
       } else {
@@ -665,29 +853,29 @@ export class FilesManagementComponent implements OnInit, OnDestroy, OnChanges {
       }
     }
   }
-  
+
   // Expansion handling
   expand(event: any): void {
     this.log.msg('4', `Expansion event received`, 'Expand');
-    
+
     // Check if data exists in the event (previously was rowData)
     if (!event || !event.data) {
       this.log.msg('2', 'Expansion event missing data', 'Expand', event);
       return;
     }
-    
+
     const fileId = event.data.id;
-    
+
     // Additional safeguard for invalid file ID
     if (fileId === undefined || fileId === null) {
       this.log.msg('2', 'Expansion event data missing id', 'Expand', event.data);
       return;
     }
-    
+
     if (event.expanded) {
       this.log.msg('4', `Expanding file ID: ${fileId}`, 'Expand');
       this.expandedFileIds.add(fileId);
-      
+
       // Load file data if it's not already loaded
       if (!this.file_data[fileId] || !this.file_data[fileId].file_data) {
         this.getFileData(event.data);
@@ -696,43 +884,43 @@ export class FilesManagementComponent implements OnInit, OnDestroy, OnChanges {
       this.log.msg('4', `Collapsing file ID: ${fileId}`, 'Expand');
       this.expandedFileIds.delete(fileId);
     }
-    
+
     this.saveExpandedFileIds();
   }
-  
+
   private saveExpandedFileIds(): void {
     localStorage.setItem('co_expanded_file_ids', JSON.stringify(Array.from(this.expandedFileIds)));
   }
-  
+
   getFileData(file: UploadedFile): void {
     if (!file || !file.id) {
       this.log.msg('2', 'Invalid file object or missing file ID', 'GetData', file);
       return;
     }
-    
+
     const fileId = file.id;
     const isExcel = this.isExcelFile(file.name);
-    
+
     // Try to get the saved sheet for Excel files
     let savedSheet: string | null = null;
     if (isExcel) {
       savedSheet = localStorage.getItem(`co_excel_sheet_${fileId}`);
       this.log.msg('4', `Looking for saved sheet for file ${fileId}: ${savedSheet || 'none found'}`, 'GetData');
     }
-    
+
     // Check if a specific sheet was requested via the file object
     const requestedSheet = (file as any).selectedSheet;
     if (requestedSheet) {
       savedSheet = requestedSheet;
       this.log.msg('4', `Using requested sheet: ${requestedSheet}`, 'GetData');
     }
-    
+
     // Store previous data temporarily for smoother transitions
     const previousData = this.file_data[fileId]?.file_data || [];
     const previousTotal = this.file_data[fileId]?.total || 0;
-    
+
     if (!this.file_data[fileId]) {
-      this.file_data[fileId] = { 
+      this.file_data[fileId] = {
         isLoading: true,
         file_data: [],
         total: 0,
@@ -750,13 +938,13 @@ export class FilesManagementComponent implements OnInit, OnDestroy, OnChanges {
     } else {
       this.file_data[fileId].isLoading = true;
       this.file_data[fileId].fileId = fileId; // Ensure fileId is set
-      
+
       // Keep previous data visible during loading for better UX
       if (previousData.length > 0) {
         this.file_data[fileId].file_data = previousData;
         this.file_data[fileId].total = previousTotal;
       }
-      
+
       // Make sure we preserve any saved sheet preference
       if (isExcel && savedSheet && (!this.file_data[fileId].sheets || !this.file_data[fileId].sheets.current)) {
         if (!this.file_data[fileId].sheets) {
@@ -766,24 +954,24 @@ export class FilesManagementComponent implements OnInit, OnDestroy, OnChanges {
         }
       }
     }
-    
+
     this.log.msg('4', `Getting data for file ID: ${fileId}, File name: ${file.name}`, 'GetData');
     this.cdRef.markForCheck();
-    
+
     // Add sheet parameter to the request if this is an Excel file and a sheet is selected
     const params: any = {
       size: this.file_data[fileId].params.size,
       page: this.file_data[fileId].params.page + 1,
     };
-    
+
     // If this is an Excel file and we have a selected sheet, include it in the request
     if (isExcel && this.file_data[fileId].sheets && this.file_data[fileId].sheets.current) {
       params.sheet = this.file_data[fileId].sheets.current;
     }
-    
+
     const apiUrl = `/api/data_driven/file/${file.id}`;
     this.log.msg('4', `Fetching file data from ${apiUrl} with params: ${JSON.stringify(params)}`, 'GetData');
-    
+
     this._http
       .get(apiUrl, { params })
       .pipe(
@@ -795,7 +983,7 @@ export class FilesManagementComponent implements OnInit, OnDestroy, OnChanges {
       .subscribe({
         next: (resp: any) => {
           this.log.msg('4', `Received response for file ID ${fileId}`, 'GetData');
-          
+
           try {
             // If response is a string, try to parse it as JSON
             if (typeof resp === 'string') {
@@ -806,21 +994,21 @@ export class FilesManagementComponent implements OnInit, OnDestroy, OnChanges {
                 this.log.msg('2', `Failed to parse response as JSON for file ${fileId}`, 'GetData', parseError);
               }
             }
-            
+
             // Debug the response structure
             this.log.msg('4', `Response structure for file ${fileId}: hasResults=${resp && !!resp.results}, hasData=${resp && !!resp.data}`, 'GetData');
-            
+
             // Store sheet names if available
             if (resp && resp.sheet_names && Array.isArray(resp.sheet_names) && resp.sheet_names.length > 0) {
               this.log.msg('4', `Excel sheet names found for file ${fileId}: ${resp.sheet_names.join(', ')}`, 'GetData');
-              
+
               this.file_data[fileId].sheets = {
                 names: resp.sheet_names,
                 // If no current sheet is set, default to the first one
                 current: this.file_data[fileId].sheets.current || resp.sheet_names[0]
               };
             }
-            
+
             // For direct CSV API response that might provide 'data' instead of 'results'
             let results: any[] = [];
             if (resp) {
@@ -835,35 +1023,35 @@ export class FilesManagementComponent implements OnInit, OnDestroy, OnChanges {
                 this.log.msg('4', `Using data array for file ${fileId}`, 'GetData');
               }
             }
-            
-            const fetchedData = Array.isArray(results) ? 
-              (results.length > 0 && results[0] && results[0].data ? results.map((d: any) => d.data) : results) : 
+
+            const fetchedData = Array.isArray(results) ?
+              (results.length > 0 && results[0] && results[0].data ? results.map((d: any) => d.data) : results) :
               [];
-            
+
             this.log.msg('4', `Fetched data for file ${fileId}: count=${fetchedData.length}`, 'GetData');
-              
+
             if (fetchedData.length > 0) {
               const columns: MtxGridColumn[] = [];
-              
+
               // For CSV files, typically the first row has the column names
               const firstRow = fetchedData[0];
-              
+
               // Use the ordered columns from the API response if available, 
               // otherwise extract them from the first data row
-              const columnKeys = resp && resp.columns_ordered && Array.isArray(resp.columns_ordered) ? 
-                resp.columns_ordered : 
+              const columnKeys = resp && resp.columns_ordered && Array.isArray(resp.columns_ordered) ?
+                resp.columns_ordered :
                 (firstRow ? Object.keys(firstRow) : []);
-                
+
               // Get the column headers mapping if available
               const columnHeaders = resp && resp.column_headers ? resp.column_headers : {};
-                
+
               this.log.msg('4', `Column keys for file ${fileId}: ${columnKeys.join(', ')}`, 'GetData');
-              
+
               columnKeys.forEach(key => {
                 // Use the cleaned header for display, but keep the original field name for data integrity
                 // The column_headers mapping provides cleaned display names
                 const displayHeader = columnHeaders[key] || key;
-                
+
                 columns.push({
                   header: displayHeader,  // Use cleaned header for display
                   field: key,             // Use original field name for data access
@@ -873,10 +1061,10 @@ export class FilesManagementComponent implements OnInit, OnDestroy, OnChanges {
                   class: `file-${fileId}`
                 });
               });
-              
+
               // Apply Excel-style row numbers and column letters
               this.processFileDataForExcel(fileId, fetchedData, columns);
-              
+
               this.file_data[fileId] = {
                 ...this.file_data[fileId],
                 columns: columns,
@@ -887,17 +1075,17 @@ export class FilesManagementComponent implements OnInit, OnDestroy, OnChanges {
                 fileId: fileId, // Ensure file ID is stored in the data object
                 sheets: this.file_data[fileId].sheets
               };
-              
+
               // Store original data for comparison
               this.original_file_data[fileId] = JSON.parse(JSON.stringify(fetchedData));
               this.isDirty[fileId] = false;
-              
+
               this.log.msg('4', `Updated file_data for file ${fileId}`, 'GetData');
-              
+
               this.loadNestedColumnVisibilitySettings(fileId);
             } else {
               this.log.msg('3', `No data found for file ${fileId}`, 'GetData');
-              
+
               // For Excel files, create a default empty grid structure that users can interact with
               if (this.isExcelFile(file.name)) {
                 // Create default columns (A, B, C, D)
@@ -913,7 +1101,7 @@ export class FilesManagementComponent implements OnInit, OnDestroy, OnChanges {
                     }
                   }
                 ];
-                
+
                 // Add default data columns A, B, C, D
                 const defaultDataColumns = ['A', 'B', 'C', 'D'];
                 defaultDataColumns.forEach(colName => {
@@ -926,13 +1114,13 @@ export class FilesManagementComponent implements OnInit, OnDestroy, OnChanges {
                     class: `file-${fileId}`
                   });
                 });
-                
+
                 // Create one empty row with default structure
                 const emptyRow = { rowNumber: 1 };
                 defaultDataColumns.forEach(colName => {
                   emptyRow[colName] = '';
                 });
-                
+
                 this.file_data[fileId] = {
                   ...this.file_data[fileId],
                   columns: defaultColumns,
@@ -943,13 +1131,13 @@ export class FilesManagementComponent implements OnInit, OnDestroy, OnChanges {
                   fileId: fileId,
                   sheets: this.file_data[fileId].sheets
                 };
-                
+
                 // Don't mark as dirty - this is just the initial empty state
                 this.isDirty[fileId] = false;
-                
+
                 // Store this as the original data
                 this.original_file_data[fileId] = JSON.parse(JSON.stringify([emptyRow]));
-                
+
                 this.log.msg('4', `Created default empty grid for Excel file ${fileId}`, 'GetData');
               } else {
                 // For non-Excel files, keep the original behavior
@@ -967,7 +1155,7 @@ export class FilesManagementComponent implements OnInit, OnDestroy, OnChanges {
             }
           } catch (e) {
             this.log.msg('2', `Error processing response for file ${fileId}`, 'GetData', e);
-            
+
             // For Excel files, provide default empty grid even on error
             if (this.isExcelFile(file.name)) {
               // Create default columns (A, B, C, D)
@@ -983,7 +1171,7 @@ export class FilesManagementComponent implements OnInit, OnDestroy, OnChanges {
                   }
                 }
               ];
-              
+
               // Add default data columns A, B, C, D
               const defaultDataColumns = ['A', 'B', 'C', 'D'];
               defaultDataColumns.forEach(colName => {
@@ -996,23 +1184,23 @@ export class FilesManagementComponent implements OnInit, OnDestroy, OnChanges {
                   class: `file-${fileId}`
                 });
               });
-              
+
               // Create one empty row with default structure
               const emptyRow = { rowNumber: 1 };
               defaultDataColumns.forEach(colName => {
                 emptyRow[colName] = '';
               });
-              
+
               this.file_data[fileId].columns = defaultColumns;
               this.file_data[fileId].file_data = [emptyRow];
               this.file_data[fileId].total = 1;
               this.file_data[fileId].showPagination = false;
               this.file_data[fileId].isLoading = false;
-              
+
               // Don't mark as dirty - this is just the initial empty state after error
               this.isDirty[fileId] = false;
               this.original_file_data[fileId] = JSON.parse(JSON.stringify([emptyRow]));
-              
+
               this.log.msg('4', `Created default empty grid for Excel file ${fileId} after error`, 'GetData');
             } else {
               this.file_data[fileId].file_data = [];
@@ -1021,7 +1209,7 @@ export class FilesManagementComponent implements OnInit, OnDestroy, OnChanges {
               this.file_data[fileId].isLoading = false;
             }
           }
-          
+
           this.cdRef.markForCheck();
         },
         error: (error) => {
@@ -1031,15 +1219,15 @@ export class FilesManagementComponent implements OnInit, OnDestroy, OnChanges {
         }
       });
   }
-  
+
   // Inline editing functionality
   isEditing(fileId: number, rowIndex: number, columnField: string): boolean {
     return this.editingCell !== null &&
-           this.editingCell.fileId === fileId &&
-           this.editingCell.rowIndex === rowIndex &&
-           this.editingCell.columnField === columnField;
+      this.editingCell.fileId === fileId &&
+      this.editingCell.rowIndex === rowIndex &&
+      this.editingCell.columnField === columnField;
   }
-  
+
   startEdit(fileId: number, rowIndex: number, columnField: string, currentValue: any): void {
     // Finish any existing cell edit first
     if (this.editingCell) {
@@ -1049,13 +1237,13 @@ export class FilesManagementComponent implements OnInit, OnDestroy, OnChanges {
         this.editingCell.columnField
       );
     }
-    
+
     this.editingCell = { fileId, rowIndex, columnField };
     this.editValue = currentValue;
     this.originalCellValue = currentValue;
-    
+
     this.cdRef.markForCheck();
-    
+
     // Focus the input element
     setTimeout(() => {
       if (this.editInput && this.editInput.nativeElement) {
@@ -1063,36 +1251,36 @@ export class FilesManagementComponent implements OnInit, OnDestroy, OnChanges {
       }
     });
   }
-  
+
   saveEdit(fileId: number, rowIndex: number, columnField: string): void {
     if (!this.editingCell) return;
-    
-    if (this.file_data[fileId] && this.file_data[fileId].file_data && 
-        this.file_data[fileId].file_data[rowIndex]) {
-      
+
+    if (this.file_data[fileId] && this.file_data[fileId].file_data &&
+      this.file_data[fileId].file_data[rowIndex]) {
+
       const oldValue = this.file_data[fileId].file_data[rowIndex][columnField];
-      
+
       // Update the value if it changed
       if (this.editValue !== null && this.editValue !== oldValue) {
         // Update the visible data
         this.file_data[fileId].file_data[rowIndex][columnField] = this.editValue;
-        
+
         // If we have a fullDataset, also update that
         if (this.file_data[fileId].fullDataset) {
           // Calculate the actual index in the full dataset
           const pageIndex = this.file_data[fileId].params?.page || 0;
           const pageSize = this.file_data[fileId].params?.size || 10;
           const actualIndex = (pageIndex * pageSize) + rowIndex;
-          
+
           if (this.file_data[fileId].fullDataset[actualIndex]) {
             this.file_data[fileId].fullDataset[actualIndex][columnField] = this.editValue;
           }
         } else {
           // First time making this file dirty, store the full dataset
           // Only create fullDataset if we have all the data (not paginated) or if total matches current data length
-          const hasAllData = !this.file_data[fileId].showPagination || 
-                           (this.file_data[fileId].total === this.file_data[fileId].file_data.length);
-          
+          const hasAllData = !this.file_data[fileId].showPagination ||
+            (this.file_data[fileId].total === this.file_data[fileId].file_data.length);
+
           if (hasAllData) {
             this.file_data[fileId].fullDataset = [...this.file_data[fileId].file_data];
             this.file_data[fileId].total = this.file_data[fileId].file_data.length;
@@ -1101,24 +1289,24 @@ export class FilesManagementComponent implements OnInit, OnDestroy, OnChanges {
             // The pagination logic will need to handle this case
           }
         }
-        
+
         // Check if the file data is dirty by comparing with original
-        this.isDirty[fileId] = JSON.stringify(this.file_data[fileId].file_data) !== 
-                              JSON.stringify(this.original_file_data[fileId]);
+        this.isDirty[fileId] = JSON.stringify(this.file_data[fileId].file_data) !==
+          JSON.stringify(this.original_file_data[fileId]);
       }
     }
-    
+
     this.editingCell = null;
     this.editValue = null;
     this.cdRef.markForCheck();
   }
-  
+
   cancelEdit(): void {
     this.editingCell = null;
     this.editValue = null;
     this.cdRef.markForCheck();
   }
-  
+
   saveAllChanges(fileId: number): Promise<void> {
     return new Promise((resolve, reject) => {
       if (!this.isDirty[fileId] || !this.file_data[fileId]) {
@@ -1130,7 +1318,7 @@ export class FilesManagementComponent implements OnInit, OnDestroy, OnChanges {
       if (this.saveDebounceTimers[fileId]) {
         clearTimeout(this.saveDebounceTimers[fileId]);
       }
-      
+
       // If already loading, don't start another save operation
       if (this.file_data[fileId].isLoading) {
         this.log.msg('3', `Save operation already in progress for file ${fileId}`, 'SaveChanges');
@@ -1140,7 +1328,7 @@ export class FilesManagementComponent implements OnInit, OnDestroy, OnChanges {
 
       this.file_data[fileId].isLoading = true;
       this.cdRef.markForCheck();
-      
+
       // Get the file from department data to check file type
       const file = this.department?.files?.find(f => f.id === fileId);
       if (!file) {
@@ -1153,15 +1341,15 @@ export class FilesManagementComponent implements OnInit, OnDestroy, OnChanges {
         reject(new Error('Could not find file information'));
         return;
       }
-      
+
       // Check if this is an Excel file and has a current sheet selected
       const isExcel = this.isExcelFile(file.name);
       const currentSheet = isExcel ? this.getCurrentSheet(fileId) : null;
-      
+
       // Validate the current sheet
       if (isExcel) {
         const sheetNames = this.getSheetNames(fileId);
-        
+
         if (currentSheet && sheetNames.includes(currentSheet)) {
           this.log.msg('4', `Saving changes to Excel file ${fileId}, sheet: ${currentSheet}`, 'SaveChanges');
         } else if (sheetNames.length > 0) {
@@ -1174,7 +1362,7 @@ export class FilesManagementComponent implements OnInit, OnDestroy, OnChanges {
           this.log.msg('2', `Excel file ${fileId} has no sheet names available`, 'SaveChanges');
         }
       }
-      
+
       // Create request parameters with optional sheet parameter
       let params: any = {};
       if (isExcel) {
@@ -1191,15 +1379,15 @@ export class FilesManagementComponent implements OnInit, OnDestroy, OnChanges {
           }
         }
       }
-      
+
       // If we only have a subset of data due to pagination, retrieve all data for the current sheet
       if (this.file_data[fileId].showPagination && this.file_data[fileId].total > this.file_data[fileId].file_data.length) {
-        
+
         // Create temp params to get all data for this sheet/file
         const retrieveParams = { ...params };
         retrieveParams.page = 1;
         retrieveParams.size = this.file_data[fileId].total; // Request all rows
-        
+
         // Temporarily fetch all data for this sheet
         this._http.get(`/api/data_driven/file/${fileId}`, { params: retrieveParams })
           .pipe(
@@ -1211,7 +1399,7 @@ export class FilesManagementComponent implements OnInit, OnDestroy, OnChanges {
           .subscribe({
             next: (resp: any) => {
               let allData: any[] = [];
-              
+
               if (resp) {
                 if (Array.isArray(resp)) {
                   allData = resp;
@@ -1221,15 +1409,15 @@ export class FilesManagementComponent implements OnInit, OnDestroy, OnChanges {
                   allData = resp.data;
                 }
               }
-              
-              const allFetchedData = Array.isArray(allData) ? 
-                (allData.length > 0 && allData[0] && allData[0].data ? allData.map((d: any) => d.data) : allData) : 
+
+              const allFetchedData = Array.isArray(allData) ?
+                (allData.length > 0 && allData[0] && allData[0].data ? allData.map((d: any) => d.data) : allData) :
                 [];
-              
+
               // Apply the edits from the current data to the full data set
               const editedData = this.file_data[fileId].fullDataset || this.file_data[fileId].file_data;
               const currentPageParams = this.file_data[fileId].params;
-              
+
               // If there are no rows to update, just save what we have (unlikely)
               if (allFetchedData.length === 0 || editedData.length === 0) {
                 this._saveFileData(fileId, editedData, params)
@@ -1237,32 +1425,32 @@ export class FilesManagementComponent implements OnInit, OnDestroy, OnChanges {
                   .catch((error) => reject(error));
                 return;
               }
-              
+
               // Calculate start index based on current page and page size
               const pageSize = currentPageParams.size;
-              const pageIndex = currentPageParams.page; 
+              const pageIndex = currentPageParams.page;
               const startIdx = pageIndex * pageSize;
-              
+
               this.log.msg('4', `Current page ${pageIndex}, page size ${pageSize}, starting at index ${startIdx}`, 'SaveChanges');
-              
+
               // Create a copy of the full dataset to modify
               const fullDatasetWithEdits = [...allFetchedData];
-              
+
               // Apply edits from current view to the full dataset
               for (let i = 0; i < editedData.length; i++) {
                 const editedRowIndex = startIdx + i;
-                
+
                 // Only apply if we're within bounds of the full dataset
                 if (editedRowIndex < fullDatasetWithEdits.length) {
                   const originalRow = fullDatasetWithEdits[editedRowIndex];
                   const editedRow = editedData[i];
-                  
+
                   // Get all keys from both objects to ensure we don't miss any
                   const allKeys = new Set([
-                    ...Object.keys(originalRow || {}), 
+                    ...Object.keys(originalRow || {}),
                     ...Object.keys(editedRow || {})
                   ]);
-                  
+
                   // Apply edited values to the original row
                   allKeys.forEach(key => {
                     if (editedRow && key in editedRow) {
@@ -1270,11 +1458,11 @@ export class FilesManagementComponent implements OnInit, OnDestroy, OnChanges {
                       originalRow[key] = editedRow[key];
                     }
                   });
-                  
+
                   this.log.msg('4', `Applied edits to row ${editedRowIndex}`, 'SaveChanges');
                 }
               }
-              
+
               // Now save the complete dataset with edits applied
               this._saveFileData(fileId, fullDatasetWithEdits, params)
                 .then(() => resolve())
@@ -1297,7 +1485,7 @@ export class FilesManagementComponent implements OnInit, OnDestroy, OnChanges {
       }
     });
   }
-  
+
   // Helper method to perform the actual save operation
   private _saveFileData(fileId: number, data: any[], params: any): Promise<void> {
     return new Promise((resolve, reject) => {
@@ -1308,21 +1496,21 @@ export class FilesManagementComponent implements OnInit, OnDestroy, OnChanges {
         reject(new Error('Invalid data'));
         return;
       }
-      
+
       // Clone and clean the data to avoid modifying the original
       const dataToSave = this._cloneAndCleanData(data);
-      
+
       // Get the current column order from the file data (excluding special columns)
       const currentColumns = this.file_data[fileId]?.columns || [];
       const dataColumns = currentColumns.filter(col => col.field !== 'rowNumber');
       const columnOrder = dataColumns.map(col => col.header || col.field); // Use headers for column order
-      
+
       // Include column order in the request data
       const requestData = {
         data: dataToSave,
         column_order: columnOrder
       };
-      
+
       // Use the API service's updateDataDrivenFile method with the enhanced request data
       this._api.updateDataDrivenFile(fileId, requestData, params)
         .subscribe({
@@ -1331,11 +1519,11 @@ export class FilesManagementComponent implements OnInit, OnDestroy, OnChanges {
               duration: 3000,
               panelClass: ['cometa-snackbar']
             });
-            
+
             // Clear dirty state and full dataset since we're refreshing from server
             this.isDirty[fileId] = false;
             this._clearFullDataset(fileId);
-            
+
             // Find the original file to refresh the data
             const file = this.department?.files?.find(f => f.id === fileId);
             if (file) {
@@ -1347,26 +1535,26 @@ export class FilesManagementComponent implements OnInit, OnDestroy, OnChanges {
               this.log.msg('2', `Cannot find original file with ID ${fileId} to refresh data after save`, 'SaveData');
               this.cdRef.markForCheck();
             }
-            
+
             resolve();
           },
           error: (error) => {
             this.log.msg('2', `Error saving file data for file ${fileId}`, 'SaveData', error);
-            
+
             // Reset to consistent state on error
             this._resetFileToConsistentState(fileId, error);
-            
+
             this._snackBar.open('Error updating file data. Changes have been reverted.', 'Close', {
               duration: 5000,
               panelClass: ['cometa-snackbar']
             });
-            
+
             reject(error);
           }
         });
     });
   }
-  
+
   cancelAllChanges(fileId: number): void {
     if (!this.isDirty[fileId]) return;
 
@@ -1374,7 +1562,7 @@ export class FilesManagementComponent implements OnInit, OnDestroy, OnChanges {
     if (this.editingCell && this.editingCell.fileId === fileId) {
       this.cancelEdit();
     }
- 
+
     // Revert rows if snapshot exists
     if (this.original_file_data[fileId]) {
       this.file_data[fileId].file_data = JSON.parse(JSON.stringify(this.original_file_data[fileId]));
@@ -1382,20 +1570,20 @@ export class FilesManagementComponent implements OnInit, OnDestroy, OnChanges {
 
     // Clear any fullDataset (client-side pagination data)
     this._clearFullDataset(fileId);
- 
+
     // Revert columns if snapshot exists
     if (this.original_columns[fileId]) {
       // Deep copy to avoid side-effects, but filter out any actions columns
       const originalColumns = this.original_columns[fileId]
         .filter(col => col.field !== 'actions')
-        .map(col => ({ 
+        .map(col => ({
           ...col
         }));
-      
+
       // Force grid to re-render by clearing and resetting columns (same as rename)
       this.file_data[fileId].columns = [];
       this.cdRef.detectChanges();
-      
+
       // Set the original columns back after a micro-task
       setTimeout(() => {
         this.file_data[fileId].columns = originalColumns;
@@ -1407,14 +1595,14 @@ export class FilesManagementComponent implements OnInit, OnDestroy, OnChanges {
       this.file_data = { ...this.file_data };
       this.cdRef.markForCheck();
     }
- 
+
     this.isDirty[fileId] = false;
   }
-  
+
   // Utility functions
   extractFileIdFromClass(className: string | undefined): number {
     if (!className) return 0;
-    
+
     // Check if it's a string that matches our pattern
     if (typeof className === 'string' && className.startsWith('file-')) {
       const parts = className.split('-');
@@ -1423,7 +1611,7 @@ export class FilesManagementComponent implements OnInit, OnDestroy, OnChanges {
         return isNaN(fileId) ? 0 : fileId;
       }
     }
-    
+
     this.log.msg('3', 'Could not extract file ID from class', 'Utility', className);
     return 0;
   }
@@ -1435,7 +1623,7 @@ export class FilesManagementComponent implements OnInit, OnDestroy, OnChanges {
   hasRemovedFiles(files: any[]): boolean {
     return files?.some(file => file.is_removed) || false;
   }
-  
+
   getRemovedFilesCount(files: any[]): number {
     return files?.filter(file => file.is_removed)?.length || 0;
   }
@@ -1448,7 +1636,7 @@ export class FilesManagementComponent implements OnInit, OnDestroy, OnChanges {
     }
     return bytes.buffer;
   }
-  
+
   showDataChecks(row: UploadedFile): boolean {
     if (!row) return false;
     return (
@@ -1456,7 +1644,7 @@ export class FilesManagementComponent implements OnInit, OnDestroy, OnChanges {
       !row.is_removed
     );
   }
-  
+
   dataDrivenExecutable(row: UploadedFile): boolean {
     if (!row) return false;
     return (
@@ -1472,10 +1660,10 @@ export class FilesManagementComponent implements OnInit, OnDestroy, OnChanges {
   private ensureActionButtonsUseComponentMethods(): void {
     // Find options column if it exists
     const optionsColumn = this.fileColumns.find(column => column.field === 'options' && column.type === 'button');
-    
+
     if (optionsColumn && optionsColumn.buttons && Array.isArray(optionsColumn.buttons)) {
       this.log.msg('4', 'Updating button handlers in options column', 'Init');
-      
+
       // Loop through buttons and fix handlers
       optionsColumn.buttons.forEach(button => {
         // Handle execute button
@@ -1485,7 +1673,7 @@ export class FilesManagementComponent implements OnInit, OnDestroy, OnChanges {
           button.click = (file: UploadedFile) => {
             this.fileExecute.emit(file);
           };
-          
+
           // Ensure the button is not shown for removed files
           if (button.iif) {
             const originalIif = button.iif;
@@ -1498,7 +1686,7 @@ export class FilesManagementComponent implements OnInit, OnDestroy, OnChanges {
             };
           }
         }
-        
+
         // Handle download button
         if (button.icon === 'cloud_download' || button.text === 'cloud_download') {
           this.log.msg('4', 'Found download button, ensuring correct handler', 'Init');
@@ -1506,7 +1694,7 @@ export class FilesManagementComponent implements OnInit, OnDestroy, OnChanges {
           button.click = (file: UploadedFile) => {
             this.onDownloadFile(file);
           };
-          
+
           // Ensure the button is not shown for removed files
           if (button.iif) {
             const originalIif = button.iif;
@@ -1519,7 +1707,7 @@ export class FilesManagementComponent implements OnInit, OnDestroy, OnChanges {
             };
           }
         }
-        
+
         // Handle delete button
         if (button.icon === 'delete' || button.text === 'delete') {
           this.log.msg('4', 'Found delete button, ensuring correct handler', 'Init');
@@ -1527,7 +1715,7 @@ export class FilesManagementComponent implements OnInit, OnDestroy, OnChanges {
           button.click = (file: UploadedFile) => {
             this.onDeleteFile(file);
           };
-          
+
           // Ensure the button is not shown for removed files
           if (button.iif) {
             const originalIif = button.iif;
@@ -1538,7 +1726,7 @@ export class FilesManagementComponent implements OnInit, OnDestroy, OnChanges {
             button.iif = (row: UploadedFile) => !row.is_removed;
           }
         }
-        
+
         // Handle schedule button
         if (button.icon === 'schedule' || button.text === 'schedule') {
           this.log.msg('4', 'Found schedule button, ensuring correct handler', 'Init');
@@ -1554,7 +1742,7 @@ export class FilesManagementComponent implements OnInit, OnDestroy, OnChanges {
         }
       });
     }
-    
+
     // --- Status Column Logic (New) ---
     const statusColumn = this.fileColumns.find(col => col.field === 'status');
     if (statusColumn) {
@@ -1579,7 +1767,7 @@ export class FilesManagementComponent implements OnInit, OnDestroy, OnChanges {
         }
         return rowData.status;
       };
-      
+
       // Apply class for deleted status and expandability
       statusColumn.class = (rowData: UploadedFile, colDef?: MtxGridColumn) => {
         if (rowData.is_removed) {
@@ -1595,7 +1783,7 @@ export class FilesManagementComponent implements OnInit, OnDestroy, OnChanges {
         const canExpand = this.showDataChecks(rowData) && extOk;
         return canExpand ? '' : 'no-expand'; // Apply no-expand if needed
       };
-      
+
       // Ensure showExpand is true if it wasn't explicitly set to false by parent
       if (statusColumn.showExpand !== false) {
         statusColumn.showExpand = true;
@@ -1608,7 +1796,23 @@ export class FilesManagementComponent implements OnInit, OnDestroy, OnChanges {
     if (changes.department) {
       // When department changes, update internal lists and re-apply search
       this._updateInternalFileLists();
-      
+
+      if (typeof this.isSharepointEnabledInput === 'boolean') {
+        this.isSharepointEnabled = this.isSharepointEnabledInput;
+      } else {
+        this.isSharepointEnabled =
+          !!this.configValueBoolean &&
+          this.isDepartmentSharepointEnabled(this.department);
+      }
+
+      if (this.isSharepointEnabled) {
+        this.applySharepointColumnConfig();
+        this.fetchSharepointFilesForDepartment();
+      } else {
+        this.sharepointFiles = [];
+        this.initializeFileColumns(this.sharepointColumnsActive);
+      }
+
       // Check schedule status for new department files if datadriven
       if (this.file_type === 'datadriven' && this.displayFiles.length > 0) {
         setTimeout(() => {
@@ -1618,24 +1822,24 @@ export class FilesManagementComponent implements OnInit, OnDestroy, OnChanges {
     }
     // Ensure columns are initialized or updated if they change
     if (changes.fileColumns && !changes.fileColumns.firstChange) {
-        if (!this.fileColumns || this.fileColumns.length === 0) {
-            this.initializeFileColumns();
-        } else {
-            this.ensureActionButtonsUseComponentMethods();
-             const statusColumn = this.fileColumns.find(col => col.field === 'status');
-            if (statusColumn) {
-                statusColumn.showExpand = true;
-                statusColumn.class = (rowData: UploadedFile, colDef?: MtxGridColumn) => {
-                    if (rowData.status !== 'Done' || rowData.is_removed) {
-                        return 'no-expand';
-                    }
-                    const name = (rowData?.name ?? '').toLowerCase();
-                    const extOk = name.endsWith('.csv') || name.endsWith('.xls') || name.endsWith('.xlsx');
-                    return this.showDataChecks(rowData) && extOk ? '' : 'no-expand';
-                };
+      if (!this.fileColumns || this.fileColumns.length === 0) {
+        this.initializeFileColumns();
+      } else {
+        this.ensureActionButtonsUseComponentMethods();
+        const statusColumn = this.fileColumns.find(col => col.field === 'status');
+        if (statusColumn) {
+          statusColumn.showExpand = true;
+          statusColumn.class = (rowData: UploadedFile, colDef?: MtxGridColumn) => {
+            if (rowData.status !== 'Done' || rowData.is_removed) {
+              return 'no-expand';
             }
+            const name = (rowData?.name ?? '').toLowerCase();
+            const extOk = name.endsWith('.csv') || name.endsWith('.xls') || name.endsWith('.xlsx');
+            return this.showDataChecks(rowData) && extOk ? '' : 'no-expand';
+          };
         }
-        this.loadColumnVisibilitySettings(); // Reload column settings if columns input changes
+      }
+      this.loadColumnVisibilitySettings(); // Reload column settings if columns input changes
     }
   }
 
@@ -1645,11 +1849,11 @@ export class FilesManagementComponent implements OnInit, OnDestroy, OnChanges {
       this.log.msg('2', 'Cannot add row, file data not found', 'AddRow');
       return;
     }
-    
+
     // Create an empty row matching the structure of existing rows
     const emptyRow = {};
     const columns = this.file_data[fileId].columns || [];
-    
+
     // Skip the first column (Row Number column)
     for (let i = 1; i < columns.length; i++) {
       const column = columns[i];
@@ -1657,20 +1861,20 @@ export class FilesManagementComponent implements OnInit, OnDestroy, OnChanges {
         emptyRow[column.field] = '';
       }
     }
-    
+
     // If we have a fullDataset (dirty file), work with that and the visible data
     if (this.file_data[fileId].fullDataset) {
       // Calculate the actual index in the full dataset
       const pageIndex = this.file_data[fileId].params?.page || 0;
       const pageSize = this.file_data[fileId].params?.size || 10;
       const actualIndex = (pageIndex * pageSize) + rowIndex;
-      
+
       // Add to full dataset
       const newFullData = [...this.file_data[fileId].fullDataset];
       newFullData.splice(actualIndex, 0, emptyRow);
       this.file_data[fileId].fullDataset = newFullData;
       this.file_data[fileId].total = newFullData.length;
-      
+
       // Re-apply pagination to update visible data
       this._applyClientSidePagination(fileId);
     } else {
@@ -1678,39 +1882,39 @@ export class FilesManagementComponent implements OnInit, OnDestroy, OnChanges {
       const newFileData = [...this.file_data[fileId].file_data];
       newFileData.splice(rowIndex, 0, emptyRow);
       this.file_data[fileId].file_data = newFileData;
-      
-             // Update total if not paginated
-       if (!this.file_data[fileId].showPagination) {
-         this.file_data[fileId].total = newFileData.length;
-       } else {
-         // For paginated files, we need to increment the total count
-         this.file_data[fileId].total = (this.file_data[fileId].total || 0) + 1;
-       }
-      
+
+      // Update total if not paginated
+      if (!this.file_data[fileId].showPagination) {
+        this.file_data[fileId].total = newFileData.length;
+      } else {
+        // For paginated files, we need to increment the total count
+        this.file_data[fileId].total = (this.file_data[fileId].total || 0) + 1;
+      }
+
       // Refresh row numbers for Excel-style display
       this._refreshRowNumbers(fileId);
-      
+
       // Force UI update
-      this.file_data = {...this.file_data};
+      this.file_data = { ...this.file_data };
       this.cdRef.detectChanges();
     }
-    
+
     // Mark as dirty
     this.isDirty[fileId] = true;
-    
+
     this.log.msg('4', `Added row above index ${rowIndex} in file ${fileId}`, 'AddRow');
   }
-  
+
   addRowBelow(fileId: number, rowIndex: number): void {
     if (!this.file_data[fileId] || !this.file_data[fileId].file_data) {
       this.log.msg('2', 'Cannot add row, file data not found', 'AddRow');
       return;
     }
-    
+
     // Create an empty row matching the structure of existing rows
     const emptyRow = {};
     const columns = this.file_data[fileId].columns || [];
-    
+
     // Skip the first column (Row Number column)
     for (let i = 1; i < columns.length; i++) {
       const column = columns[i];
@@ -1718,20 +1922,20 @@ export class FilesManagementComponent implements OnInit, OnDestroy, OnChanges {
         emptyRow[column.field] = '';
       }
     }
-    
+
     // If we have a fullDataset (dirty file), work with that and the visible data
     if (this.file_data[fileId].fullDataset) {
       // Calculate the actual index in the full dataset
       const pageIndex = this.file_data[fileId].params?.page || 0;
       const pageSize = this.file_data[fileId].params?.size || 10;
       const actualIndex = (pageIndex * pageSize) + rowIndex + 1;
-      
+
       // Add to full dataset
       const newFullData = [...this.file_data[fileId].fullDataset];
       newFullData.splice(actualIndex, 0, emptyRow);
       this.file_data[fileId].fullDataset = newFullData;
       this.file_data[fileId].total = newFullData.length;
-      
+
       // Re-apply pagination to update visible data
       this._applyClientSidePagination(fileId);
     } else {
@@ -1739,7 +1943,7 @@ export class FilesManagementComponent implements OnInit, OnDestroy, OnChanges {
       const newFileData = [...this.file_data[fileId].file_data];
       newFileData.splice(rowIndex + 1, 0, emptyRow);
       this.file_data[fileId].file_data = newFileData;
-      
+
       // Update total count
       if (!this.file_data[fileId].showPagination) {
         this.file_data[fileId].total = newFileData.length;
@@ -1747,18 +1951,18 @@ export class FilesManagementComponent implements OnInit, OnDestroy, OnChanges {
         // For paginated files, increment the total count
         this.file_data[fileId].total = (this.file_data[fileId].total || 0) + 1;
       }
-      
+
       // Refresh row numbers for Excel-style display
       this._refreshRowNumbers(fileId);
-      
+
       // Force UI update
-      this.file_data = {...this.file_data};
+      this.file_data = { ...this.file_data };
       this.cdRef.detectChanges();
     }
-    
+
     // Mark as dirty
     this.isDirty[fileId] = true;
-    
+
     this.log.msg('4', `Added row below index ${rowIndex} in file ${fileId}`, 'AddRow');
   }
 
@@ -1767,14 +1971,14 @@ export class FilesManagementComponent implements OnInit, OnDestroy, OnChanges {
       this.log.msg('2', 'Cannot clone row, file data not found', 'CloneRow');
       return;
     }
-    
+
     // Get the source row to clone
     const sourceRow = this.file_data[fileId].file_data[rowIndex];
     if (!sourceRow) {
       this.log.msg('2', 'Cannot clone row, source row not found', 'CloneRow');
       return;
     }
-    
+
     // Create a deep copy of the source row (excluding rowNumber and _rowIndex)
     const clonedRow = {};
     Object.keys(sourceRow).forEach(key => {
@@ -1782,20 +1986,20 @@ export class FilesManagementComponent implements OnInit, OnDestroy, OnChanges {
         clonedRow[key] = sourceRow[key];
       }
     });
-    
+
     // If we have a fullDataset (dirty file), work with that and the visible data
     if (this.file_data[fileId].fullDataset) {
       // Calculate the actual index in the full dataset
       const pageIndex = this.file_data[fileId].params?.page || 0;
       const pageSize = this.file_data[fileId].params?.size || 10;
       const actualIndex = (pageIndex * pageSize) + rowIndex + 1;
-      
+
       // Add to full dataset
       const newFullData = [...this.file_data[fileId].fullDataset];
       newFullData.splice(actualIndex, 0, clonedRow);
       this.file_data[fileId].fullDataset = newFullData;
       this.file_data[fileId].total = newFullData.length;
-      
+
       // Re-apply pagination to update visible data
       this._applyClientSidePagination(fileId);
     } else {
@@ -1803,7 +2007,7 @@ export class FilesManagementComponent implements OnInit, OnDestroy, OnChanges {
       const newFileData = [...this.file_data[fileId].file_data];
       newFileData.splice(rowIndex + 1, 0, clonedRow);
       this.file_data[fileId].file_data = newFileData;
-      
+
       // Update total count
       if (!this.file_data[fileId].showPagination) {
         this.file_data[fileId].total = newFileData.length;
@@ -1811,32 +2015,32 @@ export class FilesManagementComponent implements OnInit, OnDestroy, OnChanges {
         // For paginated files, increment the total count
         this.file_data[fileId].total = (this.file_data[fileId].total || 0) + 1;
       }
-      
+
       // Refresh row numbers for Excel-style display
       this._refreshRowNumbers(fileId);
-      
+
       // Force UI update
-      this.file_data = {...this.file_data};
+      this.file_data = { ...this.file_data };
       this.cdRef.detectChanges();
     }
-    
+
     // Mark as dirty
     this.isDirty[fileId] = true;
-    
+
     this.log.msg('4', `Cloned row at index ${rowIndex} in file ${fileId}`, 'CloneRow');
   }
-  
+
   deleteRow(fileId: number, rowIndex: number): void {
     if (!this.file_data[fileId] || !this.file_data[fileId].file_data) {
       this.log.msg('2', 'Cannot delete row, file data not found', 'DeleteRow');
       return;
     }
-    
+
     // Check total row count (use fullDataset if available, otherwise current data)
-    const totalRows = this.file_data[fileId].fullDataset ? 
-      this.file_data[fileId].fullDataset.length : 
+    const totalRows = this.file_data[fileId].fullDataset ?
+      this.file_data[fileId].fullDataset.length :
       this.file_data[fileId].file_data.length;
-    
+
     // Don't delete if it's the last row
     if (totalRows <= 1) {
       this._snackBar.open('Cannot delete the last row', 'Close', {
@@ -1845,20 +2049,20 @@ export class FilesManagementComponent implements OnInit, OnDestroy, OnChanges {
       });
       return;
     }
-    
+
     // If we have a fullDataset (dirty file), work with that and the visible data
     if (this.file_data[fileId].fullDataset) {
       // Calculate the actual index in the full dataset
       const pageIndex = this.file_data[fileId].params?.page || 0;
       const pageSize = this.file_data[fileId].params?.size || 10;
       const actualIndex = (pageIndex * pageSize) + rowIndex;
-      
+
       // Remove from full dataset
       const newFullData = [...this.file_data[fileId].fullDataset];
       newFullData.splice(actualIndex, 1);
       this.file_data[fileId].fullDataset = newFullData;
       this.file_data[fileId].total = newFullData.length;
-      
+
       // Re-apply pagination to update visible data
       this._applyClientSidePagination(fileId);
     } else {
@@ -1866,7 +2070,7 @@ export class FilesManagementComponent implements OnInit, OnDestroy, OnChanges {
       const newFileData = [...this.file_data[fileId].file_data];
       newFileData.splice(rowIndex, 1);
       this.file_data[fileId].file_data = newFileData;
-      
+
       // Update total count
       if (!this.file_data[fileId].showPagination) {
         this.file_data[fileId].total = newFileData.length;
@@ -1874,18 +2078,18 @@ export class FilesManagementComponent implements OnInit, OnDestroy, OnChanges {
         // For paginated files, decrement the total count
         this.file_data[fileId].total = Math.max(0, (this.file_data[fileId].total || 0) - 1);
       }
-      
+
       // Refresh row numbers for Excel-style display
       this._refreshRowNumbers(fileId);
-      
+
       // Force UI update
-      this.file_data = {...this.file_data};
+      this.file_data = { ...this.file_data };
       this.cdRef.detectChanges();
     }
-    
+
     // Mark as dirty
     this.isDirty[fileId] = true;
-    
+
     this.log.msg('4', `Deleted row at index ${rowIndex} from file ${fileId}`, 'DeleteRow');
   }
 
@@ -1900,7 +2104,7 @@ export class FilesManagementComponent implements OnInit, OnDestroy, OnChanges {
     // Only act on Tab key
     if (event.key === 'Tab') {
       this.log.msg('4', `Tab navigation: ${event.shiftKey ? 'backward' : 'forward'} from (${rowIndex}, ${columnField})`, 'Tab');
-      
+
       // Call the moveToNextCell method for navigation
       this.moveToNextCell(fileId, rowIndex, columnField, event);
     }
@@ -1916,82 +2120,82 @@ export class FilesManagementComponent implements OnInit, OnDestroy, OnChanges {
   moveToNextCell(fileId: number, rowIndex: number, columnField: string, event: KeyboardEvent): void {
     // Prevent default tab behavior
     event.preventDefault();
-    
+
     // First save the current edit
     this.saveEdit(fileId, rowIndex, columnField);
-    
+
     // Get the columns and data for this file
     const fileData = this.file_data[fileId];
     if (!fileData || !fileData.columns || !fileData.file_data) {
       this.log.msg('2', 'Cannot navigate between cells, file data not found', 'Tab');
       return;
     }
-    
+
     // Get editable columns (exclude row number column)
     const allColumns = fileData.columns;
     const editableColumns = allColumns.filter(col => col.field !== 'rowNumber');
-    
+
     // Find the current editable column index
     let currentEditableColIndex = editableColumns.findIndex(col => col.field === columnField);
-    
+
     if (currentEditableColIndex === -1) {
       this.log.msg('2', `Column field ${columnField} not found in editable columns`, 'Tab');
       return;
     }
-    
+
     // Calculate the next editable column index based on direction
     let nextEditableColIndex;
     let nextRowIndex = rowIndex;
-    
+
     if (event.shiftKey) {
       // Move backward (SHIFT+TAB)
       this.log.msg('4', 'SHIFT+TAB - Moving backward', 'Tab');
       nextEditableColIndex = currentEditableColIndex - 1;
-      
+
       // If we're at the first editable column, move to the last editable column of the previous row
       if (nextEditableColIndex < 0) {
         nextRowIndex = rowIndex - 1;
-        
+
         // If we're at the first row, wrap to the last row
         if (nextRowIndex < 0) {
           nextRowIndex = fileData.file_data.length - 1;
         }
-        
+
         nextEditableColIndex = editableColumns.length - 1;
       }
     } else {
       // Move forward (TAB)
       this.log.msg('4', 'TAB - Moving forward', 'Tab');
       nextEditableColIndex = currentEditableColIndex + 1;
-      
+
       // If we're at the last editable column, move to the first editable column of the next row
       if (nextEditableColIndex >= editableColumns.length) {
         nextRowIndex = rowIndex + 1;
-        
+
         // If we're at the last row, wrap to the first row
         if (nextRowIndex >= fileData.file_data.length) {
           nextRowIndex = 0;
         }
-        
+
         nextEditableColIndex = 0;
       }
     }
-    
+
     // Get the next column to edit
     const nextColumn = editableColumns[nextEditableColIndex];
     if (!nextColumn) {
       this.log.msg('2', 'Next column not found', 'Tab');
       return;
     }
-    
+
     this.log.msg('4', `Next cell to edit: (${nextRowIndex}, ${nextColumn.field})`, 'Tab');
-    
+
     // Ensure we have data for the next row
     if (nextRowIndex < 0 || nextRowIndex >= fileData.file_data.length) {
       this.log.msg('2', 'Next row is out of bounds', 'Tab');
       return;
     }
-    
+
     // Start editing the next cell after a short delay to allow DOM to update
     setTimeout(() => {
       const cellValue = fileData.file_data[nextRowIndex][nextColumn.field];
@@ -2003,7 +2207,7 @@ export class FilesManagementComponent implements OnInit, OnDestroy, OnChanges {
     this.showRemovedFiles = !this.showRemovedFiles;
     this._updateInternalFileLists(); // Update lists and re-apply search
   }
-  
+
   private updateDisplayFiles(): void {
     this._updateInternalFileLists();
   }
@@ -2013,26 +2217,26 @@ export class FilesManagementComponent implements OnInit, OnDestroy, OnChanges {
     if (!this.department || !this.department.files) {
       this.allCurrentlyRelevantFiles = [];
     } else {
-      
+
       // First filter by removal status
-      let filteredFiles = this.showRemovedFiles 
+      let filteredFiles = this.showRemovedFiles
         ? [...this.department.files]
         : this.department.files.filter(file => !file.is_removed);
-      
+
       // Also filter out files that are in the deletingFileIds (globally deleted)
       if (!this.showRemovedFiles && this.deletingFileIds.size > 0) {
         filteredFiles = filteredFiles.filter(file => !this.deletingFileIds.has(file.id));
       }
-      
-      
+
+
       // Then filter by file_type if specified
       if (this.file_type) {
-        filteredFiles = filteredFiles.filter(file => 
+        filteredFiles = filteredFiles.filter(file =>
           // Handle existing files that might not have file_type property
           !file.file_type || file.file_type === this.file_type
         );
       }
-      
+
       this.allCurrentlyRelevantFiles = filteredFiles;
     }
     this._applySearchFilter();
@@ -2069,15 +2273,15 @@ export class FilesManagementComponent implements OnInit, OnDestroy, OnChanges {
     this.searchInputFocused = false;
     this.searchFocusChange.emit(false);
   }
-  
+
   // Method to save column visibility settings for the main grid
   saveColumnVisibilitySettings(event: any): void {
     this.log.msg('4', 'Saving column visibility settings to localStorage', 'ColumnVisibility');
-    
+
     // Store column visibility state
     if (event && Array.isArray(event)) {
       localStorage.setItem('co_file_columns_selection', JSON.stringify(event));
-        event.forEach(eventColumn => {
+      event.forEach(eventColumn => {
         // Find the corresponding column in fileColumns
         const column = this.fileColumns.find(col => col.field === eventColumn.field);
         if (column) {
@@ -2085,20 +2289,20 @@ export class FilesManagementComponent implements OnInit, OnDestroy, OnChanges {
           column.hide = !eventColumn.show;
         }
       });
-      
+
       this.cdRef.markForCheck();
     }
   }
 
   loadColumnVisibilitySettings(): void {
     this.log.msg('4', 'Loading column visibility settings from localStorage', 'ColumnVisibility');
-    
+
     // Get saved column settings
     const savedColumns = localStorage.getItem('co_file_columns_selection');
     if (savedColumns) {
       try {
         const columnSettings = JSON.parse(savedColumns);
-        
+
         // Apply saved column visibility to current fileColumns
         if (Array.isArray(columnSettings) && this.fileColumns && this.fileColumns.length > 0) {
           columnSettings.forEach(savedColumn => {
@@ -2108,7 +2312,7 @@ export class FilesManagementComponent implements OnInit, OnDestroy, OnChanges {
               column.hide = !savedColumn.show;
             }
           });
-          
+
           this.log.msg('4', 'Applied saved column visibility settings', 'ColumnVisibility');
         }
       } catch (error) {
@@ -2121,12 +2325,12 @@ export class FilesManagementComponent implements OnInit, OnDestroy, OnChanges {
 
   saveNestedColumnVisibilitySettings(event: any, fileId: number): void {
     this.log.msg('4', `Saving nested column visibility settings for file ${fileId} to localStorage`, 'ColumnVisibility');
-    
+
     // Store column visibility state for this specific file
     if (event && Array.isArray(event) && fileId) {
       // Save columns with visibility settings using file-specific key
       localStorage.setItem(`co_file_data_columns_${fileId}`, JSON.stringify(event));
-      
+
       // Update file_data column settings with new visibility
       if (this.file_data[fileId] && this.file_data[fileId].columns) {
         event.forEach(eventColumn => {
@@ -2137,7 +2341,7 @@ export class FilesManagementComponent implements OnInit, OnDestroy, OnChanges {
             column.hide = !eventColumn.show;
           }
         });
-        
+
         // Refresh reference for change detection
         this.file_data[fileId].columns = [...this.file_data[fileId].columns];
       }
@@ -2146,13 +2350,13 @@ export class FilesManagementComponent implements OnInit, OnDestroy, OnChanges {
 
   loadNestedColumnVisibilitySettings(fileId: number): void {
     this.log.msg('4', `Loading nested column visibility settings for file ${fileId} from localStorage`, 'ColumnVisibility');
-    
+
     // Get saved column settings for this specific file
     const savedColumns = localStorage.getItem(`co_file_data_columns_${fileId}`);
     if (savedColumns && this.file_data[fileId] && this.file_data[fileId].columns) {
       try {
         const columnSettings = JSON.parse(savedColumns);
-        
+
         // Apply saved column visibility to current file_data columns
         if (Array.isArray(columnSettings)) {
           columnSettings.forEach(savedColumn => {
@@ -2163,7 +2367,7 @@ export class FilesManagementComponent implements OnInit, OnDestroy, OnChanges {
               column.hide = !savedColumn.show;
             }
           });
-          
+
           this.log.msg('4', `Applied saved nested column visibility settings for file ${fileId}`, 'ColumnVisibility');
         }
       } catch (error) {
@@ -2189,32 +2393,32 @@ export class FilesManagementComponent implements OnInit, OnDestroy, OnChanges {
     // Only switch if it's a different sheet
     if (this.file_data[fileId].sheets.current !== sheetName) {
       this.log.msg('4', `Switching sheet for file ${fileId} from ${this.file_data[fileId].sheets.current} to ${sheetName}`, 'Sheets');
-      
+
       // Show loading state immediately for better UX
       this.file_data[fileId].isLoading = true;
       this.cdRef.detectChanges();
-      
+
       // Store current page size to preserve it when switching
       const currentPageSize = this.file_data[fileId].params?.size || 10;
-      
+
       // Update the current sheet
       this.file_data[fileId].sheets.current = sheetName;
-      
+
       // Save selected sheet to localStorage
       localStorage.setItem(`co_excel_sheet_${fileId}`, sheetName);
       this.log.msg('4', `Saved current sheet '${sheetName}' to localStorage for file ${fileId}`, 'Sheets');
-      
+
       // If there are unsaved changes, show a confirmation dialog
       if (this.isDirty[fileId]) {
         const snackBarRef = this._snackBar.open(
-          'You have unsaved changes. Do you want to save them before switching sheets?', 
-          'Save Changes', 
+          'You have unsaved changes. Do you want to save them before switching sheets?',
+          'Save Changes',
           {
             duration: 8000,
             panelClass: ['cometa-snackbar']
           }
         );
-        
+
         // Handle user's choice
         snackBarRef.onAction().subscribe(() => {
           // Save changes before switching
@@ -2226,7 +2430,7 @@ export class FilesManagementComponent implements OnInit, OnDestroy, OnChanges {
             this.proceedWithSheetSwitch(fileId, sheetName, currentPageSize);
           });
         });
-        
+
         // If user dismisses without saving, proceed with sheet switch
         snackBarRef.afterDismissed().subscribe((dismissedWithAction) => {
           if (!dismissedWithAction.dismissedByAction) {
@@ -2241,7 +2445,7 @@ export class FilesManagementComponent implements OnInit, OnDestroy, OnChanges {
       this.log.msg('4', `Already on sheet '${sheetName}' for file ${fileId}, no need to switch`, 'Sheets');
     }
   }
-  
+
   // New helper method to handle the actual sheet switch
   private proceedWithSheetSwitch(fileId: number, sheetName: string, preservedPageSize: number): void {
     // Find the original file to reload data
@@ -2252,11 +2456,11 @@ export class FilesManagementComponent implements OnInit, OnDestroy, OnChanges {
         this.file_data[fileId].params.page = 0; // Reset to first page
         this.file_data[fileId].params.size = preservedPageSize; // Preserve page size
       }
-      
+
       // Create a copy of the file object to avoid modifying the store directly
       // This prevents the "Cannot add property selectedSheet, object is not extensible" error
       const fileCopy = { ...file, selectedSheet: sheetName };
-      
+
       // Reload the file data with the new sheet
       this.getFileData(fileCopy);
     } else {
@@ -2266,7 +2470,7 @@ export class FilesManagementComponent implements OnInit, OnDestroy, OnChanges {
       this.cdRef.detectChanges();
     }
   }
-  
+
 
   // Add helper to get sheet names for a file
   getSheetNames(fileId: number): string[] {
@@ -2282,7 +2486,7 @@ export class FilesManagementComponent implements OnInit, OnDestroy, OnChanges {
   getCurrentSheet(fileId: number): string {
     return this.file_data[fileId]?.sheets?.current || 'Sheet1';
   }
-  
+
   // Clear file error message
   clearFileError(fileId: number): void {
     if (this.file_data[fileId]) {
@@ -2290,25 +2494,25 @@ export class FilesManagementComponent implements OnInit, OnDestroy, OnChanges {
       this.cdRef.markForCheck();
     }
   }
-  
+
   // Get dynamic loading message based on context
   getLoadingMessage(fileId: number): string {
     if (!this.file_data[fileId]) {
       return 'Loading file data...';
     }
-    
+
     const fileData = this.file_data[fileId];
-    
+
     // Check if we're switching sheets
     if (fileData.sheets && fileData.sheets.current) {
       return `Loading sheet "${fileData.sheets.current}"...`;
     }
-    
+
     // Check if we're saving
     if (this.isDirty[fileId] && fileData.isLoading) {
       return 'Saving changes...';
     }
-    
+
     // Default message
     return 'Loading file data...';
   }
@@ -2327,9 +2531,9 @@ export class FilesManagementComponent implements OnInit, OnDestroy, OnChanges {
   // Process file data and add Excel-style row numbers and column letters
   private processFileDataForExcel(fileId: number, fetchedData: any[], columns: MtxGridColumn[]): void {
     if (!fetchedData || !columns) return;
-    
+
     this.log.msg('4', `Adding Excel-style row numbers and column letters for file ${fileId}`, 'Excel');
-    
+
     // Add row number column as the first column
     const rowNumberColumn: MtxGridColumn = {
       header: '#',
@@ -2341,26 +2545,26 @@ export class FilesManagementComponent implements OnInit, OnDestroy, OnChanges {
         const pageIndex = this.file_data[fileId]?.params?.page || 0;
         const pageSize = this.file_data[fileId]?.params?.size || 10;
         const startRowNumber = pageIndex * pageSize;
-        
+
         // Return 1-based row number adjusted for pagination
         // Use rowData._rowIndex which we set below instead of the rowIndex parameter
-        const rowIndex = rowData._rowIndex !== undefined ? 
-          (rowData._rowIndex - startRowNumber) : 
+        const rowIndex = rowData._rowIndex !== undefined ?
+          (rowData._rowIndex - startRowNumber) :
           (this.file_data[fileId]?.data?.indexOf(rowData) || 0);
-        
+
         return `${startRowNumber + rowIndex + 1}`;
       },
       class: 'excel-row-number'
     };
-    
+
     // Add row number column as first column
     columns.unshift(rowNumberColumn);
-    
+
     // Add row numbers to the data
     const pageIndex = this.file_data[fileId]?.params?.page || 0;
     const pageSize = this.file_data[fileId]?.params?.size || 10;
     const startRowNumber = pageIndex * pageSize;
-    
+
     fetchedData.forEach((row, idx) => {
       // Store both display row number (1-based) and actual row index for reference
       row.rowNumber = startRowNumber + idx + 1; // 1-based row numbers like Excel
@@ -2465,11 +2669,11 @@ export class FilesManagementComponent implements OnInit, OnDestroy, OnChanges {
       this.log.msg('2', 'Cannot refresh row numbers, file data not found', 'RefreshRowNumbers');
       return;
     }
-    
+
     const pageIndex = this.file_data[fileId].params?.page || 0;
     const pageSize = this.file_data[fileId].params?.size || 10;
     const startRowNumber = pageIndex * pageSize;
-    
+
     this.file_data[fileId].file_data.forEach((row, idx) => {
       row.rowNumber = startRowNumber + idx + 1; // 1-based row numbers like Excel
       row._rowIndex = startRowNumber + idx; // 0-based index for internal reference
@@ -2487,16 +2691,16 @@ export class FilesManagementComponent implements OnInit, OnDestroy, OnChanges {
 
     const pageIndex = this.file_data[fileId].params?.page || 0;
     const pageSize = this.file_data[fileId].params?.size || 10;
-    
-    
+
+
     // For dirty files, we need to store the full dataset separately and paginate it client-side
     // First, check if we have the full dataset stored
     if (!this.file_data[fileId].fullDataset) {
-      
+
       // Check if we have all the data or just a paginated subset
-      const hasAllData = !this.file_data[fileId].showPagination || 
-                       (this.file_data[fileId].total === this.file_data[fileId].file_data.length);
-      
+      const hasAllData = !this.file_data[fileId].showPagination ||
+        (this.file_data[fileId].total === this.file_data[fileId].file_data.length);
+
       if (hasAllData) {
         // We have all the data, safe to create fullDataset
         this.file_data[fileId].fullDataset = [...this.file_data[fileId].file_data];
@@ -2504,32 +2708,32 @@ export class FilesManagementComponent implements OnInit, OnDestroy, OnChanges {
       } else {
         // We only have partial data due to pagination, can't implement client-side pagination properly
         // Fall back to keeping the existing behavior but warn about potential data loss
-        
+
         // For now, we'll create fullDataset from current data, but this might lose changes on other pages
         this.file_data[fileId].fullDataset = [...this.file_data[fileId].file_data];
         // Don't update total since we know we don't have complete data
       }
     }
-    
+
     const fullData = this.file_data[fileId].fullDataset;
     const startIndex = pageIndex * pageSize;
     const endIndex = startIndex + pageSize;
-    
-    
+
+
     // Slice the full dataset for the current page
     const paginatedData = fullData.slice(startIndex, endIndex);
-    
-    
+
+
     // Update the displayed data
     this.file_data[fileId].file_data = paginatedData;
-    
+
     // Refresh row numbers for the paginated data
     this._refreshRowNumbers(fileId);
-    
+
     // Force UI update
-    this.file_data = {...this.file_data};
+    this.file_data = { ...this.file_data };
     this.cdRef.detectChanges();
-    
+
   }
 
   /**
@@ -2543,22 +2747,22 @@ export class FilesManagementComponent implements OnInit, OnDestroy, OnChanges {
 
     const isExcel = this.isExcelFile(file.name);
     const currentSheet = isExcel ? this.getCurrentSheet(fileId) : null;
-    
+
     // Create params to get ALL data for this sheet/file
     const params: any = {
       page: 1,
       size: this.file_data[fileId].total || 1000, // Request all rows
     };
-    
+
     if (isExcel && currentSheet) {
       params.sheet = currentSheet;
     }
-    
-    
+
+
     // Set loading state
     this.file_data[fileId].isLoading = true;
     this.cdRef.markForCheck();
-    
+
     this._http.get(`/api/data_driven/file/${fileId}`, { params })
       .pipe(
         finalize(() => {
@@ -2578,20 +2782,20 @@ export class FilesManagementComponent implements OnInit, OnDestroy, OnChanges {
               allData = resp.data;
             }
           }
-          
-          const completeData = Array.isArray(allData) ? 
-            (allData.length > 0 && allData[0] && allData[0].data ? allData.map((d: any) => d.data) : allData) : 
+
+          const completeData = Array.isArray(allData) ?
+            (allData.length > 0 && allData[0] && allData[0].data ? allData.map((d: any) => d.data) : allData) :
             [];
-          
+
           // Now we need to merge the changes from the current dirty data into the complete dataset
           this._mergeChangesIntoCompleteDataset(fileId, completeData);
-          
+
           // Now apply pagination with the complete dataset
           this._applyClientSidePagination(fileId);
         },
         error: (error) => {
           this.log.msg('2', 'Error fetching complete dataset for dirty file', 'FetchComplete', error);
-          
+
           // Fall back to basic client-side pagination with limited data
           this._applyClientSidePagination(fileId);
         }
@@ -2606,27 +2810,27 @@ export class FilesManagementComponent implements OnInit, OnDestroy, OnChanges {
     const pageIndex = currentPageParams.page || 0;
     const pageSize = currentPageParams.size || 10;
     const startIdx = pageIndex * pageSize;
-    
+
     // Create a copy of the complete dataset to modify
     const mergedData = [...completeData];
-    
+
     // Apply changes from the current dirty data to the corresponding rows in complete dataset
     const dirtyData = this.file_data[fileId].file_data;
-    
+
     for (let i = 0; i < dirtyData.length; i++) {
       const mergedRowIndex = startIdx + i;
-      
+
       // Only apply if we're within bounds of the complete dataset
       if (mergedRowIndex < mergedData.length) {
         const originalRow = mergedData[mergedRowIndex];
         const dirtyRow = dirtyData[i];
-        
+
         // Merge the dirty row data into the original row
         const allKeys = new Set([
-          ...Object.keys(originalRow || {}), 
+          ...Object.keys(originalRow || {}),
           ...Object.keys(dirtyRow || {})
         ]);
-        
+
         allKeys.forEach(key => {
           // Skip UI-specific fields
           if (key !== 'rowNumber' && key !== '_rowIndex' && dirtyRow && key in dirtyRow) {
@@ -2635,14 +2839,14 @@ export class FilesManagementComponent implements OnInit, OnDestroy, OnChanges {
         });
       } else {
         // This is a new row added beyond the original dataset
-        const newRow = {...dirtyData[i]};
+        const newRow = { ...dirtyData[i] };
         // Remove UI-specific fields
         delete newRow.rowNumber;
         delete newRow._rowIndex;
         mergedData.push(newRow);
       }
     }
-    
+
     // Store the merged dataset as our fullDataset
     this.file_data[fileId].fullDataset = mergedData;
     this.file_data[fileId].total = mergedData.length;
@@ -2752,16 +2956,16 @@ export class FilesManagementComponent implements OnInit, OnDestroy, OnChanges {
         if (!row || typeof row !== 'object') {
           return {};
         }
-        
+
         // Create a clean object without UI-specific fields
         const cleanRow: any = {};
-        
+
         for (const [key, value] of Object.entries(row)) {
           // Skip UI-specific fields
           if (key === 'rowNumber' || key === '_rowIndex') {
             continue;
           }
-          
+
           // Preserve data types where possible
           if (value === null || value === undefined) {
             cleanRow[key] = value;
@@ -2772,14 +2976,14 @@ export class FilesManagementComponent implements OnInit, OnDestroy, OnChanges {
             cleanRow[key] = String(value);
           }
         }
-        
+
         return cleanRow;
       });
     } catch (error) {
       this.log.msg('2', 'Failed to clone and clean data, using fallback method', 'SaveData', error);
       // Fallback to simple JSON clone if anything goes wrong
       return JSON.parse(JSON.stringify(data)).map(row => {
-        const cleanRow = {...row};
+        const cleanRow = { ...row };
         delete cleanRow.rowNumber;
         delete cleanRow._rowIndex;
         return cleanRow;
@@ -2794,27 +2998,27 @@ export class FilesManagementComponent implements OnInit, OnDestroy, OnChanges {
    */
   private _resetFileToConsistentState(fileId: number, error: any): void {
     if (!this.file_data[fileId]) return;
-    
+
     // Stop loading state
     this.file_data[fileId].isLoading = false;
-    
+
     // Clear dirty state and revert to original data if available
     if (this.original_file_data[fileId]) {
       this.file_data[fileId].file_data = JSON.parse(JSON.stringify(this.original_file_data[fileId]));
       this.isDirty[fileId] = false;
     }
-    
+
     // Clear any client-side pagination data
     this._clearFullDataset(fileId);
-    
+
     // Cancel any active editing
     if (this.editingCell && this.editingCell.fileId === fileId) {
       this.cancelEdit();
     }
-    
+
     // Force UI update
     this.cdRef.markForCheck();
-    
+
     this.log.msg('4', `Reset file ${fileId} to consistent state after error`, 'ErrorRecovery');
   }
 
@@ -2829,11 +3033,11 @@ export class FilesManagementComponent implements OnInit, OnDestroy, OnChanges {
       if (datasetSize > 1000) {
         this.log.msg('4', `Clearing large fullDataset with ${datasetSize} rows for file ${fileId}`, 'Memory');
       }
-      
+
       // Clear the dataset and reset total
       delete this.file_data[fileId].fullDataset;
       this.file_data[fileId].total = this.file_data[fileId].file_data.length;
-      
+
       // Force garbage collection hint (modern browsers)
       if (datasetSize > 5000) {
         try {
@@ -2856,21 +3060,21 @@ export class FilesManagementComponent implements OnInit, OnDestroy, OnChanges {
    */
   private _sanitizeColumnName(name: string): string {
     if (!name || typeof name !== 'string') return '';
-    
+
     // Remove potentially dangerous characters while preserving readability
     // Allow: letters, numbers, spaces, hyphens, underscores, periods, parentheses
     const sanitized = name.replace(/[^a-zA-Z0-9\s\-_().]/g, '').trim();
-    
+
     // Ensure it's not empty and not too long
     if (!sanitized || sanitized.length === 0 || sanitized.length > 50) {
       return '';
     }
-    
+
     // Ensure it doesn't start with a number or special character
     if (!/^[a-zA-Z]/.test(sanitized)) {
       return '';
     }
-    
+
     return sanitized;
   }
 
@@ -2915,10 +3119,10 @@ export class FilesManagementComponent implements OnInit, OnDestroy, OnChanges {
     // Open dialog with current header name pre-filled
     const dialogRef = this._dialog.open(AddColumnNameDialogComponent, {
       width: '320px',
-      data: { 
-        title: 'Rename Column', 
+      data: {
+        title: 'Rename Column',
         placeholder: 'Column Name',
-        currentValue: currentHeader 
+        currentValue: currentHeader
       },
       panelClass: 'no-resize-dialog'
     });
@@ -2926,7 +3130,7 @@ export class FilesManagementComponent implements OnInit, OnDestroy, OnChanges {
     dialogRef.afterClosed().pipe(take(1)).subscribe((newName: string | undefined) => {
       if (newName && newName.trim() && newName.trim() !== currentHeader) {
         const trimmedName = newName.trim();
-        
+
         // Sanitize and validate column name
         const sanitizedName = this._sanitizeColumnName(trimmedName);
         if (!sanitizedName) {
@@ -2936,10 +3140,10 @@ export class FilesManagementComponent implements OnInit, OnDestroy, OnChanges {
           });
           return;
         }
-        
+
         // Convert the new header to a field name (same logic as backend)
         const newFieldName = sanitizedName.toLowerCase().replace(/\s+/g, '_');
-        
+
         // Check if the new field name conflicts with existing fields
         const existingFields = fileDatum.columns.map(col => col.field);
         if (existingFields.includes(newFieldName) && newFieldName !== field) {
@@ -2949,7 +3153,7 @@ export class FilesManagementComponent implements OnInit, OnDestroy, OnChanges {
           });
           return;
         }
-        
+
         // Update column definition with new header and field
         const oldColumn = fileDatum.columns[columnIndex];
         fileDatum.columns[columnIndex] = {
@@ -2957,7 +3161,7 @@ export class FilesManagementComponent implements OnInit, OnDestroy, OnChanges {
           header: trimmedName,
           field: newFieldName
         };
-        
+
         // Atomic update: prepare all changes first, then apply them all at once
         try {
           // Validate that we can perform the operation on all datasets
@@ -2965,7 +3169,7 @@ export class FilesManagementComponent implements OnInit, OnDestroy, OnChanges {
           if (fileDatum.fullDataset) {
             datasetsToUpdate.push(fileDatum.fullDataset);
           }
-          
+
           // Pre-validate all rows have the field
           for (const dataset of datasetsToUpdate) {
             for (const row of dataset) {
@@ -2974,7 +3178,7 @@ export class FilesManagementComponent implements OnInit, OnDestroy, OnChanges {
               }
             }
           }
-          
+
           // If validation passed, perform atomic update
           for (const dataset of datasetsToUpdate) {
             for (const row of dataset) {
@@ -2982,7 +3186,7 @@ export class FilesManagementComponent implements OnInit, OnDestroy, OnChanges {
               delete row[field];
             }
           }
-          
+
         } catch (error) {
           this.log.msg('2', `Failed to rename column ${field}: ${error}`, 'RenameColumn');
           this._snackBar.open('Failed to rename column. Please try again.', 'Close', {
@@ -2994,13 +3198,13 @@ export class FilesManagementComponent implements OnInit, OnDestroy, OnChanges {
 
         // Efficiently update grid with minimal re-renders
         const updatedColumns = [...fileDatum.columns];
-        
+
         // Use a single update instead of multiple forced renders
         this.file_data[fileId] = {
           ...fileDatum,
           columns: updatedColumns
         };
-        
+
         // Single change detection cycle
         this.cdRef.markForCheck();
 
@@ -3016,7 +3220,7 @@ export class FilesManagementComponent implements OnInit, OnDestroy, OnChanges {
       panelClass: EditSchedule.panelClass,
       data: { fileId: file.id }
     });
-    
+
     // Re-check schedule status after dialog closes
     dialogRef.afterClosed().subscribe(() => {
       if (file.id) {
@@ -3027,7 +3231,7 @@ export class FilesManagementComponent implements OnInit, OnDestroy, OnChanges {
       }
     });
   }
-  
+
   /**
    * Check schedule status for all files using bulk API call
    * Optimized to make single API call instead of individual requests
@@ -3036,30 +3240,30 @@ export class FilesManagementComponent implements OnInit, OnDestroy, OnChanges {
     if (!this.displayFiles || this.displayFiles.length === 0) {
       return;
     }
-    
+
     // Filter files that need checking (avoid duplicate calls)
-    const filesToCheck = this.displayFiles.filter(file => 
-      file.id && 
-      this.fileScheduleStatus[file.id] === undefined && 
+    const filesToCheck = this.displayFiles.filter(file =>
+      file.id &&
+      this.fileScheduleStatus[file.id] === undefined &&
       !this.schedulingInProgress.has(file.id)
     );
-    
+
     if (filesToCheck.length === 0) {
       this.updateColumnClasses();
       return;
     }
-    
-    
+
+
     // Mark files as being processed to avoid duplicate requests
     const fileIds = filesToCheck.map(file => file.id).filter(id => id !== undefined) as number[];
     fileIds.forEach(fileId => {
       this.schedulingInProgress.add(fileId);
     });
-    
+
     // Make single bulk API call
     this.processBulkScheduleCheck(fileIds);
   }
-  
+
   /**
    * Process schedule checks using bulk API call
    */
@@ -3067,25 +3271,26 @@ export class FilesManagementComponent implements OnInit, OnDestroy, OnChanges {
     if (fileIds.length === 0) {
       return;
     }
-    
+
     this._api.getBulkFileSchedules(fileIds).subscribe({
       next: (response) => {
         // Mark all files as no longer in progress
         fileIds.forEach(fileId => {
           this.schedulingInProgress.delete(fileId);
         });
-        
+
         if (response.success && response.schedules) {
           // Process each file's schedule data
           Object.entries(response.schedules).forEach(([fileIdStr, scheduleData]) => {
             const fileId = parseInt(fileIdStr);
-            const schedule = scheduleData.schedule;
-            const scheduleNotEmpty = schedule && schedule.trim() !== '';
-            
+            const scheduleInfo = scheduleData as { schedule?: string };
+            const schedule = scheduleInfo?.schedule || '';
+            const scheduleNotEmpty = schedule.trim() !== '';
+
             if (scheduleNotEmpty) {
               this.fileScheduleStatus[fileId] = true;
               this.fileScheduleCronExpressions[fileId] = schedule;
-              
+
               // Attach the cron expression directly to the file object
               const fileInDisplay = this.displayFiles?.find(f => f.id === fileId);
               if (fileInDisplay) {
@@ -3095,8 +3300,8 @@ export class FilesManagementComponent implements OnInit, OnDestroy, OnChanges {
               if (fileInDepartment) {
                 (fileInDepartment as any).schedule = schedule;
               }
-              
-              
+
+
               // Emit the schedule data to parent component
               this.scheduleDataUpdated.emit({
                 fileId: fileId,
@@ -3106,7 +3311,7 @@ export class FilesManagementComponent implements OnInit, OnDestroy, OnChanges {
             } else {
               this.fileScheduleStatus[fileId] = false;
               delete this.fileScheduleCronExpressions[fileId];
-              
+
               // Clear any previous schedule value on the file objects
               const fileInDisplay = this.displayFiles?.find(f => f.id === fileId);
               if (fileInDisplay && (fileInDisplay as any).schedule !== undefined) {
@@ -3116,8 +3321,8 @@ export class FilesManagementComponent implements OnInit, OnDestroy, OnChanges {
               if (fileInDepartment && (fileInDepartment as any).schedule !== undefined) {
                 delete (fileInDepartment as any).schedule;
               }
-              
-              
+
+
               // Emit that this file has no schedule
               this.scheduleDataUpdated.emit({
                 fileId: fileId,
@@ -3125,15 +3330,15 @@ export class FilesManagementComponent implements OnInit, OnDestroy, OnChanges {
               });
             }
           });
-          
-          
+
+
           // Force MTX-Grid to refresh by recreating the displayFiles array
           this.displayFiles = [...this.displayFiles];
-          
+
           // Trigger change detection so the grid updates
           this.cdRef.markForCheck();
           this.cdRef.detectChanges(); // Force immediate change detection
-          
+
           // Update column classes with a longer delay to ensure DOM is ready
           setTimeout(() => {
             this.updateColumnClasses();
@@ -3151,7 +3356,7 @@ export class FilesManagementComponent implements OnInit, OnDestroy, OnChanges {
         fileIds.forEach(fileId => {
           this.schedulingInProgress.delete(fileId);
         });
-        
+
         this.log.msg('2', 'Error in bulk schedule check', 'Schedule', error);
         // Mark all files as not having schedules if the call failed
         fileIds.forEach(fileId => {
@@ -3160,7 +3365,7 @@ export class FilesManagementComponent implements OnInit, OnDestroy, OnChanges {
       }
     });
   }
-  
+
   /**
    * Check schedule status for a single file
    */
@@ -3169,7 +3374,7 @@ export class FilesManagementComponent implements OnInit, OnDestroy, OnChanges {
       next: (response: any) => {
         // Mark as no longer in progress
         this.schedulingInProgress.delete(fileId);
-        
+
         let parsedResponse = response;
         if (typeof response === 'string') {
           try {
@@ -3180,11 +3385,11 @@ export class FilesManagementComponent implements OnInit, OnDestroy, OnChanges {
             return;
           }
         }
-        
+
         const hasSuccess = parsedResponse.success;
         const schedule = parsedResponse.schedule;
         const scheduleNotEmpty = schedule && schedule.trim() !== '';
-        
+
         if (hasSuccess && schedule && scheduleNotEmpty) {
           this.fileScheduleStatus[fileId] = true;
           this.fileScheduleCronExpressions[fileId] = schedule;
@@ -3201,7 +3406,7 @@ export class FilesManagementComponent implements OnInit, OnDestroy, OnChanges {
             (fileInDepartment as any).schedule = schedule;
           }
 
-          
+
           // Emit the schedule data to parent component
           this.scheduleDataUpdated.emit({
             fileId: fileId,
@@ -3222,33 +3427,33 @@ export class FilesManagementComponent implements OnInit, OnDestroy, OnChanges {
             delete (fileInDepartment as any).schedule;
           }
 
-          
+
           // Emit that this file has no schedule
           this.scheduleDataUpdated.emit({
             fileId: fileId,
             hasCron: false
           });
         }
-        
+
         // Force MTX-Grid to refresh by recreating the displayFiles array
         this.displayFiles = [...this.displayFiles];
-        
+
         // Trigger change detection so the grid updates when we modify file rows
         this.cdRef.markForCheck();
-        
+
         if (onComplete) onComplete();
       },
       error: (error) => {
         // Mark as no longer in progress
         this.schedulingInProgress.delete(fileId);
-        
+
         this.log.msg('2', `Error checking schedule for file ${fileId}`, 'Schedule', error);
         this.fileScheduleStatus[fileId] = false;
         if (onComplete) onComplete();
       }
     });
   }
-  
+
   /**
    * Update column classes to apply schedule styling
    */
@@ -3256,14 +3461,14 @@ export class FilesManagementComponent implements OnInit, OnDestroy, OnChanges {
     // Simple DOM manipulation approach
     setTimeout(() => {
       this.log.msg('4', 'Starting updateColumnClasses', 'DOM');
-      
+
       // Find all schedule buttons in the grid using multiple selectors
       const scheduleButtons = document.querySelectorAll(
         'button[mattooltip*="Schedule"], button[mattooltip*="schedule"], ' +
         'button[ng-reflect-message*="Schedule"], button[ng-reflect-message*="schedule"]'
       );
       this.log.msg('4', `Found ${scheduleButtons.length} schedule buttons`, 'DOM');
-      
+
       scheduleButtons.forEach((button) => {
         // Find the parent row to get the file ID
         const row = button.closest('tr');
@@ -3273,11 +3478,11 @@ export class FilesManagementComponent implements OnInit, OnDestroy, OnChanges {
           if (cells.length > 0) {
             // First cell usually contains the ID
             const fileId = parseInt(cells[0].textContent?.trim() || '0');
-            
+
             if (fileId && this.fileScheduleStatus[fileId] !== undefined) {
               const hasSchedule = this.fileScheduleStatus[fileId];
               const icon = button.querySelector('.mat-icon');
-              
+
               if (icon) {
                 if (hasSchedule) {
                   // Add blue color for files with schedules
@@ -3295,5 +3500,65 @@ export class FilesManagementComponent implements OnInit, OnDestroy, OnChanges {
       });
     }, 100); // Small delay to ensure DOM is rendered
   }
-  
+
+  private fetchSharepointFilesForDepartment(): void {
+    if (!this.isSharepointEnabled || !this.department) {
+      return;
+    }
+    this._api.sharepointFile(this.department.department_id).subscribe({
+      next: (data: any) => {
+        console.log('Files for department:', data);
+
+        const filesArray = Array.isArray(data) ? data : data?.files || [];
+
+        this.sharepointFiles = filesArray.map((file: any) => ({
+          name: file.file_name,
+          size: file.size,
+          uploaded_by: file.created_by || 'Unknown',
+          created_on: file.created,
+        }));
+
+        try {
+          this.cdRef.detectChanges();
+        } catch (e) {
+          /* noop if view already destroyed */
+        }
+      },
+      error: (err: any) => {
+        console.error('Error fetching SharePoint files:', err);
+        this._snackBar.open('Error loading SharePoint files', 'Close', {
+          duration: 5000,
+          panelClass: ['error-snackbar'],
+        });
+      },
+    });
+  }
+
+  private isDepartmentSharepointEnabled(department?: Department): boolean {
+    if (!department) {
+      return false;
+    }
+    const settings = department.settings?.sharepoint_settings;
+    if (!settings) {
+      return false;
+    }
+    if (settings.enabled === true) {
+      return true;
+    }
+    const {
+      tenant_id,
+      client_id,
+      client_secret,
+      site_name,
+      share_point_hostname,
+    } = settings;
+    return (
+      !!tenant_id?.toString().trim() &&
+      !!client_id?.toString().trim() &&
+      !!client_secret?.toString().trim() &&
+      !!site_name?.toString().trim() &&
+      !!share_point_hostname?.toString().trim()
+    );
+  }
+
 } 
